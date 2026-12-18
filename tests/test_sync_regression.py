@@ -1,10 +1,12 @@
 """Synchronization regressions using a synthetic mailbox and mocked provider HTTP."""
+import asyncio
+import sqlite3
 import tempfile
 import threading
 import time
 import unittest
-from unittest.mock import patch
 from concurrent.futures import ThreadPoolExecutor
+from unittest.mock import Mock, call, patch
 
 from cryptography.fernet import Fernet
 from fastapi.testclient import TestClient
@@ -12,6 +14,37 @@ from fastapi.testclient import TestClient
 from mailhub.app import create_app
 from mailhub.config import Settings
 from mailhub.store import Store
+from mailhub.sync import MailboxSync
+
+
+class PollingRegressionTests(unittest.IsolatedAsyncioTestCase):
+    async def test_database_error_does_not_stop_future_sync_intervals(self):
+        affected, healthy = ("owner", "affected"), ("member", "healthy")
+        for operation in ("all_account_ids", "set_status"):
+            with self.subTest(operation=operation):
+                store = Mock(spec=Store)
+                failure = sqlite3.OperationalError("locked /private/fixture.sqlite3")
+                if operation == "all_account_ids":
+                    store.all_account_ids.side_effect = [failure, [affected]]
+                    expected = [call(*affected)]
+                else:
+                    store.all_account_ids.side_effect = [[affected, healthy], [affected]]
+                    store.set_status.side_effect = [failure, None, None]
+                    expected = [call(*healthy), call(*affected)]
+                sync = MailboxSync(store, lambda: Settings(key="test", admin_hash="test"), None)
+                # Advance one normal polling interval, then model service shutdown.
+                ticks = [asyncio.TimeoutError(), asyncio.CancelledError()]
+                with patch.object(sync._wakeup, "wait", side_effect=ticks) as wait, \
+                     patch.object(sync, "_fetch_snapshot") as fetch, self.assertLogs("mailhub.sync") as logs:
+                    with self.assertRaises(asyncio.CancelledError):
+                        await sync._poll()
+                    await asyncio.gather(*sync._tasks.values())
+                self.assertEqual(wait.await_count, 2)
+                self.assertCountEqual(fetch.call_args_list, expected)
+                if operation == "set_status":
+                    self.assertEqual([c.args[0] for c in store.set_status.call_args_list],
+                                     ["affected", "healthy", "affected"])
+                self.assertNotIn("/private/fixture", "".join(logs.output))
 
 
 class SyncRegressionTests(unittest.TestCase):

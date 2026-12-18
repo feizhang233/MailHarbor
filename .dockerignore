@@ -10,7 +10,10 @@
 !mailhub/static/app.js
 !mailhub/static/i18n.js
 !mailhub/static/translations.js
+!mailhub/static/harbor.svg
 !mailhub/static/index.html
+!mailhub/static/mark.svg
+!mailhub/static/theme.js
 !mailhub/static/tokens.css
 !mailhub/stdio_bridge.py
 !mailhub/store.py

@@ -8,6 +8,7 @@ const state = {
   page: "inbox", query: "", accountId: "", offset: 0, limit: 30, total: 0,
   searchEpoch: 0, accountEpoch: 0, accessEpoch: { tokens: 0, grants: 0 }, readerEpoch: 0,
   searchController: null, readerController: null, searchTimer: null, composing: false,
+  unreadOnly: false, hasAttachments: false, messageIds: [], readerIds: [], readerIndex: -1,
   reply: null,
   accountDirty: false, accountBusy: false, pendingDiscard: null, selectedProvider: "", oauthStart: null,
   detectedImapAddress: "",
@@ -108,7 +109,7 @@ function setSecretVisibility(id, shown) {
   const button = document.querySelector(`[data-reveal="${id}"]`);
   const [showLabel, hideLabel] = secretLabels[id];
   $(id).type = shown ? "text" : "password";
-  button.textContent = shown ? t("隱藏") : t("顯示");
+  if (id !== "login-password") button.textContent = shown ? t("隱藏") : t("顯示");
   button.setAttribute("aria-pressed", String(shown));
   button.setAttribute("aria-label", t(shown ? hideLabel : showLabel));
 }
@@ -167,16 +168,38 @@ function expireSession(message = t("登入已逾時，請重新登入。")) {
   state.lastSyncSignature = "";
   state.lastAccountRenderSignature = "";
   state.query = "";
+  state.composing = false;
+  state.unreadOnly = false;
+  state.hasAttachments = false;
+  state.total = 0;
+  state.messageIds = [];
+  state.readerIds = [];
+  state.readerIndex = -1;
   state.offset = 0;
   state.accountId = "";
   $("mail-search").value = "";
   $("clear-search").hidden = true;
-  for (const id of ["mail-list", "accounts-list", "tokens-list", "reader-content", "grants-list", "setup-steps", "diagnostics-results", "consent-details", "account-filter", "workspace-username", "inbox-count", "account-count", "page-range", "confirm-title", "confirm-description", "confirm-error", "live-status"]) $(id).replaceChildren();
+  for (const id of [
+    "mail-list", "accounts-list", "tokens-list", "reader-content", "grants-list", "setup-steps",
+    "diagnostics-results", "consent-details", "account-filter", "workspace-username", "inbox-count",
+    "account-count", "page-range", "confirm-title", "confirm-description", "confirm-error", "live-status",
+    "shortcut-list", "user-avatar", "sync-summary", "sync-alert", "scope-detail", "reader-position",
+    "account-warning-text", "token-error", "account-error", "settings-error",
+  ]) $(id).replaceChildren();
   $("callback-banner").hidden = true;
+  $("account-warning").hidden = true;
+  $("mailbox-shortcuts").hidden = true;
+  $("setup-panel").open = false;
+  $("mail-list").setAttribute("aria-busy", "false");
+  $("mail-list").scrollTop = 0;
+  clearValidation($("token-form"));
+  renderFilters();
   $("setup-panel").hidden = true;
   $("account-form").reset();
   $("token-form").reset();
   $("settings-form").reset();
+  $("theme-hex").value = colorTheme.current;
+  setFieldError($("theme-hex"), "");
   $("settings-fields").disabled = true;
   resetSecrets();
   $("app-view").hidden = true;
@@ -187,7 +210,7 @@ function expireSession(message = t("登入已逾時，請重新登入。")) {
   renderAuth();
   clearValidation($("login-form"));
   $("login-error").textContent = message;
-  $("login-username").focus();
+  if (!window.matchMedia?.("(pointer: coarse)").matches) $("login-username").focus();
 }
 async function api(path, options = {}) {
   const controller = new AbortController();
@@ -221,7 +244,9 @@ async function api(path, options = {}) {
       error.code = data?.code;
       throw error;
     }
-    if (!data || typeof data !== "object" || Array.isArray(data)) {
+    const missingToken = path === "/api/tokens" && method === "POST" && (typeof data?.token !== "string" || !data.token);
+    const missingAccount = path === "/api/accounts/imap" && method === "POST" && !data?.account?.id;
+    if (!data || typeof data !== "object" || Array.isArray(data) || missingToken || missingAccount) {
       const invalid = new Error(method === "GET" ? t("伺服器回應格式無效，請重新整理。") : t("伺服器回應格式無效，操作結果尚未確認。請先重新整理列表確認。"));
       invalid.uncertain = method !== "GET";
       throw invalid;
@@ -248,9 +273,15 @@ async function api(path, options = {}) {
     state.requests.delete(controller);
   }
 }
-function emptyState(container, title, description, action, actionLabel, symbol = "▤") {
+function emptyState(container, title, description, action, actionLabel, symbol = "inbox") {
   const wrapper = node("div", "empty-state");
-  const icon = node("span", "empty-symbol", symbol);
+  const icon = node("span", "empty-symbol");
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  const use = document.createElementNS(svg.namespaceURI, "use");
+  use.setAttribute("href", "#i-" + symbol);
+  svg.setAttribute("class", "icon");
+  svg.append(use);
+  icon.append(svg);
   icon.setAttribute("aria-hidden", "true");
   wrapper.append(icon, node("h2", "", title), node("p", "", description));
   if (action) {
@@ -266,15 +297,20 @@ function updateCoverage(coverage) {
   const limit = coverage?.per_account_limit || state.session.sync_limit || 200;
   $("coverage").textContent = t("同步目標：近 {0} 天 · 每個郵箱最多 {1} 封", numberFormat.format(days), numberFormat.format(limit));
   const seconds = state.session.sync_interval_seconds || 300;
-  const interval = seconds % 60 === 0 ? t("{0} 分鐘", seconds / 60) : t("{0} 秒", seconds);
-  const failed = state.accounts.filter((account) => account.status === "error").length;
-  const syncing = state.accounts.filter((account) => account.status === "syncing").length;
-  const latest = state.accounts.map((account) => account.last_sync).filter(Boolean).sort().at(-1);
-  const pieces = [t("自動同步約每 {0}", interval), t("各帳號設定的資料夾")];
-  if (latest) pieces.push(t("最近完成 {0}", date(latest)));
+  const duration = seconds % 3600 === 0 ? [seconds / 3600, "hour"] :
+    seconds % 60 === 0 ? [seconds / 60, "minute"] : [seconds, "second"];
+  const interval = new Intl.NumberFormat(uiLanguage, {style: "unit", unit: duration[1]}).format(duration[0]);
+  const accounts = state.accounts.filter((account) => !state.accountId || account.id === state.accountId);
+  const failed = accounts.filter((account) => account.status === "error").length;
+  const syncing = accounts.filter((account) => account.status === "syncing").length;
+  const latest = accounts.map((account) => account.last_sync).filter(Boolean).sort().at(-1);
+  const pieces = [latest ? t("上次同步：{0}", date(latest)) : t("尚未同步"), t("自動同步約每 {0}", interval)];
   if (syncing) pieces.push(t("{0} 個同步中", syncing));
-  if (failed) pieces.push(t("{0} 個郵箱需要處理", failed));
-  $("sync-summary").textContent = pieces.join(" · ") + t("。目前快取依各郵箱上次同步；目標變更於下次成功同步後套用。");
+  $("sync-summary").textContent = pieces.join(" · ");
+  $("sync-alert").hidden = failed === 0;
+  $("sync-alert").textContent = failed ? t("{0} 個郵箱需要處理", failed) : "";
+  const folder = state.accountId ? accounts[0]?.folder || "INBOX" : t("各帳號設定的資料夾");
+  $("scope-detail").textContent = folder + t("。目前快取依各郵箱上次同步；目標變更於下次成功同步後套用。");
 }
 function choosePage() {
   const desired = location.hash.slice(1);
@@ -290,7 +326,10 @@ function choosePage() {
     });
     return;
   }
-  if (state.page !== destination) cancelOAuthStart();
+  if (state.page !== destination) {
+    cancelOAuthStart();
+    window.scrollTo?.(0, 0);
+  }
   state.page = destination;
   for (const page of ["inbox", "accounts", "connect", "settings"]) $("page-" + page).hidden = page !== state.page;
   if (destination === "settings" && state.settingsFocus) {
@@ -330,7 +369,7 @@ function updateConnectionConfig() {
     title = "Codex · config.toml";
     config = `[mcp_servers.mailharbor]\nurl = ${JSON.stringify(url)}` + (token ? '\nbearer_token_env_var = "MAILHUB_MCP_TOKEN"' : "");
     help = token ? t("將設定加入 Codex 的 config.toml，並在啟動 Codex 的環境中設定 MAILHUB_MCP_TOKEN。") : t("將設定加入 config.toml。若要讀取郵件，執行 codex mcp login mailharbor --scopes mail.read。若也要回覆，請使用 --scopes mail.read,mail.reply。");
-    note = token ? t("在右側建立存取金鑰。設定範例只引用環境變數，不會包含金鑰。") : t("OAuth 由 Codex 管理登入憑證；不需要把管理密碼或郵箱密碼填入 Codex。");
+    note = token ? t("建立存取金鑰。設定範例只引用環境變數，不會包含金鑰。") : t("OAuth 由 Codex 管理登入憑證；不需要把管理密碼或郵箱密碼填入 Codex。");
   } else if (client === "cursor") {
     title = "Cursor · mcp.json";
     const entry = { url };
@@ -378,11 +417,18 @@ function updateConnectionConfig() {
 }
 async function enterApp() {
   const session = await api("/api/session");
-  if (!session.authenticated) { expireSession(""); return; }
+  if (!session.authenticated) {
+    const message = $("callback-banner").hidden ? "" : $("callback-banner").textContent;
+    expireSession(message);
+    return;
+  }
   state.session = session;
   state.authenticated = true;
   state.csrf = session.csrf_token;
   $("workspace-username").textContent = session.user.username;
+  $("user-avatar").textContent = initial(session.user.username);
+  $("mail-search").value = "";
+  renderFilters();
   const admin = isAdmin();
   for (const item of document.querySelectorAll("[data-admin-only]")) item.hidden = !admin;
   for (const name of ["sync", "accounts", "service"]) $("category-" + name).hidden = !admin;
@@ -393,71 +439,137 @@ async function enterApp() {
   $("login-view").hidden = true;
   $("boot").hidden = true;
   $("app-view").hidden = false;
+  $("main").focus();
+  window.scrollTo?.(0, 0);
   clearSecret("login-password");
   updateConnectionConfig();
   updateCoverage();
-  const results = await Promise.allSettled([api("/api/providers"), loadAccounts()]);
-  if (!state.authenticated) return;
-  if (results[0].status === "fulfilled") {
-    state.providers = results[0].value.providers;
+  // A slow provider catalog must not block reading cached mail.
+  const providers = api("/api/providers").catch(() => null);
+  await loadAccounts();
+  if (state.csrf !== session.csrf_token) return;
+  choosePage();
+  void loadSetup();
+  if (state.oauthRequest) void loadConsent();
+  const catalog = await providers;
+  if (state.csrf !== session.csrf_token) return;
+  if (Array.isArray(catalog?.providers)) {
+    state.providers = catalog.providers;
     renderProviders();
     if (state.accounts.length) renderAccounts();
   } else {
     $("callback-banner").textContent = t("無法取得郵箱服務清單，請重新整理頁面後再連接郵箱。");
     $("callback-banner").hidden = false;
   }
-  choosePage();
-  void loadSetup();
-  if (state.oauthRequest) void loadConsent();
 }
 async function loadAccounts() {
   const epoch = ++state.accountEpoch;
   try {
     const { accounts } = await api("/api/accounts");
     if (epoch !== state.accountEpoch || !state.authenticated) return;
+    $("account-warning").hidden = true;
     state.accounts = accounts;
     const total = accounts.reduce((sum, account) => sum + Number(account.message_count || 0), 0);
     $("inbox-count").textContent = numberFormat.format(total);
     $("account-count").textContent = numberFormat.format(accounts.length);
     const filter = $("account-filter");
-    filter.replaceChildren(new Option(t("所有郵箱"), ""));
-    for (const account of accounts) filter.add(new Option(account.label ? `${account.label} · ${account.email}` : account.email, account.id));
     if (state.accountId && !accounts.some((account) => account.id === state.accountId)) {
       state.accountId = "";
       state.offset = 0;
     }
-    filter.value = state.accountId;
-    const renderSignature = JSON.stringify(accounts);
+    const renderSignature = JSON.stringify([uiLanguage, accounts]);
     if (renderSignature !== state.lastAccountRenderSignature) {
+      filter.replaceChildren(new Option(t("所有郵箱"), ""));
+      for (const account of accounts) {
+        const name = mailboxLabel(account);
+        const label = account.label && account.label !== account.email ? `${name} · ${account.email}` : name;
+        filter.add(new Option(label, account.id));
+      }
+      filter.value = state.accountId;
       renderAccounts();
       state.lastAccountRenderSignature = renderSignature;
     }
     updateCoverage();
     const signature = JSON.stringify(accounts.map((account) => [account.id, account.last_sync, account.message_count]));
-    if (state.lastSyncSignature && signature !== state.lastSyncSignature && state.page === "inbox") void loadMessages();
+    if (state.lastSyncSignature && signature !== state.lastSyncSignature) {
+      if (state.page === "inbox") void loadMessages();
+      if (!$("setup-panel").hidden) void loadSetup();
+    }
     state.lastSyncSignature = signature;
   } catch (error) {
     if (epoch !== state.accountEpoch || !state.authenticated) return;
+    $("account-warning-text").textContent = t("無法載入郵箱") + " · " + errorText(error);
+    $("account-warning").hidden = false;
     if (!state.accounts.length) {
       state.lastAccountRenderSignature = "";
-      emptyState($("accounts-list"), t("無法載入郵箱"), errorText(error), () => void loadAccounts(), t("重新載入"), "!");
+      emptyState($("accounts-list"), t("無法載入郵箱"), errorText(error), () => void loadAccounts(), t("重新載入"), "warning");
     }
   }
 }
+function initial(value) {
+  return Array.from(value.trim())[0]?.toUpperCase() || "?";
+}
+function colorIndex(value) {
+  let hash = 0;
+  for (const char of value) hash = (hash * 31 + char.codePointAt(0)) >>> 0;
+  return hash % 6;
+}
+function mailboxTone(id) {
+  const index = state.accounts.findIndex((item) => item.id === id);
+  return "tone-" + (Math.max(0, index) % 6);
+}
+function mailboxLabel(account) {
+  const label = account.label || account.email;
+  return account.folder && account.folder !== "INBOX" ? label + " · " + account.folder : label;
+}
+function openMailbox(id) {
+  if (state.settingsBusy) { notify(t("正在儲存設定，請稍候。")); return; }
+  if (state.settingsDirty) {
+    askConfirmation(t("離開未儲存的設定？"), t("你填寫的同步設定與授權資料尚未儲存。離開會捨棄這些變更。"), t("捨棄變更並離開"), async () => {
+      discardSettings(); openMailbox(id);
+    });
+    return;
+  }
+  $("account-filter").value = id;
+  state.accountId = $("account-filter").value;
+  state.offset = 0;
+  $("mail-list").scrollTop = 0;
+  if (state.page === "inbox") searchNow();
+  else location.hash = "inbox";
+}
+function renderShortcuts() {
+  const shortcuts = $("shortcut-list");
+  shortcuts.replaceChildren();
+  $("mailbox-shortcuts").hidden = !state.accounts.length;
+  for (const account of state.accounts) {
+    const button = node("button", "mailbox-link");
+    button.type = "button";
+    button.title = account.email;
+    button.dataset.account = account.id;
+    button.setAttribute("aria-pressed", String(state.accountId === account.id));
+    const dot = node("span", "source-dot " + mailboxTone(account.id));
+    dot.setAttribute("aria-hidden", "true");
+    button.append(dot, node("span", "mailbox-label", mailboxLabel(account)));
+    if (account.status === "error") button.append(node("span", "shortcut-alert", t("需要處理")));
+    button.addEventListener("click", () => openMailbox(account.id));
+    shortcuts.append(button);
+  }
+}
 function renderAccounts() {
+  renderShortcuts();
   const container = $("accounts-list");
   if (!state.accounts.length) {
-    emptyState(container, t("先連接第一個郵箱"), t("選擇郵箱服務完成授權。之後可以繼續加入其他服務或同一服務的不同帳號。"), openAccount, t("連接郵箱"), "◫");
+    emptyState(container, t("先連接第一個郵箱"), t("選擇郵箱服務完成授權。之後可以繼續加入其他服務或同一服務的不同帳號。"), openAccount, t("連接郵箱"), "mail");
     return;
   }
   container.replaceChildren();
   for (const account of state.accounts) {
     const card = node("article", "account-card panel");
     const header = node("div", "account-card-header");
-    const initials = providerName(account.provider).slice(0, 1).toUpperCase();
+    const initials = initial(providerName(account.provider));
     const status = account.status === "error" ? ["error", t("需要處理")] : account.status === "syncing" ? ["pending", t("同步中")] : ["", account.last_sync ? t("已連接") : t("等待同步")];
-    header.append(node("span", "provider-icon", initials), node("span", "tag " + status[0], status[1]));
-    card.append(header, node("h2", "", account.label || account.email), node("p", "email", account.label ? account.email : providerName(account.provider)));
+    header.append(node("span", "provider-icon " + mailboxTone(account.id), initials), node("span", "tag " + status[0], status[1]));
+    card.append(header, node("h2", "", account.label || account.email), node("p", "email", account.label && account.label !== account.email ? account.email : providerName(account.provider)));
     const metadata = node("dl", "account-meta");
     for (const [label, value] of [[t("郵箱服務"), providerName(account.provider)], [t("快取郵件"), t("{0} 封", numberFormat.format(account.message_count || 0))], [t("同步資料夾"), account.folder || "INBOX"], [t("快取同步範圍"), snapshotRange(account.snapshot_days, account.snapshot_limit)], [t("上次同步"), date(account.last_sync, true)]]) {
       const row = node("div"); row.append(node("dt", "", label), node("dd", "", value)); metadata.append(row);
@@ -468,6 +580,9 @@ function renderAccounts() {
     const sync = node("button", "button outline small", account.status === "syncing" ? t("同步中") : t("立即同步"));
     sync.type = "button"; sync.disabled = account.status === "syncing";
     sync.addEventListener("click", () => void syncAccount(account, sync));
+    const read = node("button", "button primary small", t("查看郵件"));
+    read.type = "button";
+    read.addEventListener("click", () => openMailbox(account.id));
     const disconnect = node("button", "button danger-text small", t("斷開連接"));
     disconnect.type = "button";
     disconnect.addEventListener("click", () => askConfirmation(t("斷開郵箱連接"), t("斷開「{0}」後，會移除本服務保存的登入資料和郵件快取。原郵箱中的郵件不會刪除。", account.email), t("斷開連接"), async () => {
@@ -477,7 +592,7 @@ function renderAccounts() {
       if (state.page === "inbox") await loadMessages();
       notify(t("已斷開郵箱連接。"));
     }));
-    actions.append(sync, disconnect); card.append(actions); container.append(card);
+    actions.append(read, sync, disconnect); card.append(actions); container.append(card);
   }
 }
 async function syncAccount(account, button) {
@@ -489,8 +604,25 @@ async function syncAccount(account, button) {
   } catch (error) { notify(errorText(error)); await loadAccounts(); }
   finally { if (button.isConnected) setBusy(button, false); }
 }
+function renderFilters() {
+  $("filter-all").setAttribute("aria-pressed", String(!state.unreadOnly && !state.hasAttachments));
+  $("filter-unread").setAttribute("aria-pressed", String(state.unreadOnly));
+  $("filter-attachments").setAttribute("aria-pressed", String(state.hasAttachments));
+  $("reset-filters").hidden = !(state.query || state.accountId || state.unreadOnly || state.hasAttachments);
+  for (const button of $("shortcut-list").children) {
+    button.setAttribute("aria-pressed", String(button.dataset.account === state.accountId));
+  }
+}
+function resetFilters() {
+  state.unreadOnly = false;
+  state.hasAttachments = false;
+  state.accountId = "";
+  $("account-filter").value = "";
+  clearSearch();
+}
 async function loadMessages() {
   if (!state.authenticated) return;
+  renderFilters();
   state.searchController?.abort();
   const controller = new AbortController();
   state.searchController = controller;
@@ -499,8 +631,10 @@ async function loadMessages() {
   list.setAttribute("aria-busy", "true");
   $("prev-page").disabled = true;
   $("next-page").disabled = true;
-  if (!list.children.length) emptyState(list, t("正在載入郵件"), t("從你的中轉站讀取已同步的郵件。"), null, "", "↻");
+  if (!list.children.length) emptyState(list, t("正在載入郵件"), t("從你的中轉站讀取已同步的郵件。"), null, "", "refresh");
   const query = new URLSearchParams({ q: state.query, account_id: state.accountId, offset: String(state.offset), limit: String(state.limit) });
+  if (state.unreadOnly) query.set("unread_only", "true");
+  if (state.hasAttachments) query.set("has_attachments", "true");
   try {
     const data = await api(`/api/messages?${query}`, { signal: controller.signal });
     if (epoch !== state.searchEpoch || !state.authenticated) return;
@@ -518,14 +652,16 @@ async function loadMessages() {
     $("next-page").disabled = state.offset + state.limit >= state.total;
   } catch (error) {
     if (epoch !== state.searchEpoch || controller.signal.aborted || !state.authenticated) return;
-    emptyState(list, t("無法載入郵件"), errorText(error), () => void loadMessages(), t("重新載入"), "!");
+    state.messageIds = [];
+    emptyState(list, t("無法載入郵件"), errorText(error), () => void loadMessages(), t("重新載入"), "warning");
     $("page-range").textContent = t("尚未取得最新結果");
   } finally { if (epoch === state.searchEpoch) list.setAttribute("aria-busy", "false"); }
 }
 function renderMessages(messages) {
   const list = $("mail-list");
+  state.messageIds = messages.map((message) => message.id);
   if (!messages.length) {
-    if (state.query) emptyState(list, t("沒有符合的郵件"), t("試試較短的關鍵字，或切換郵箱。搜尋僅涵蓋目前已同步的郵件。"), clearSearch, t("清除搜尋"), "⌕");
+    if (state.unreadOnly || state.hasAttachments || state.query) emptyState(list, t("沒有符合的郵件"), t("試試較短的關鍵字，或切換郵箱。搜尋僅涵蓋目前已同步的郵件。"), resetFilters, t("清除篩選"), "search");
     else if (!state.accounts.length) emptyState(list, t("郵件會在這裡匯合"), t("連接你的第一個郵箱，開始跨帳號閱讀與搜尋。"), openAccount, t("連接郵箱"));
     else emptyState(list, t("目前沒有快取郵件"), t("郵箱可能尚未完成同步，或同步範圍內沒有郵件。到「我的郵箱」查看狀態。"), () => { location.hash = "accounts"; }, t("查看我的郵箱"));
     return;
@@ -534,36 +670,60 @@ function renderMessages(messages) {
   for (const message of messages) {
     const row = node("button", "mail-row" + (message.unread ? " unread" : ""));
     row.type = "button";
-    row.setAttribute("aria-label", `${message.unread ? t("未讀，") : ""}${message.subject || t("無主旨")}，${message.sender || t("寄件者不明")}，${message.account_email || ""}`);
-    const sender = node("span", "mail-sender", message.sender || t("寄件者不明"));
+    const fullName = message.sender || t("寄件者不明");
+    const name = fullName.replace(/\s*<[^<>]+>\s*$/, "").replace(/^"(.*)"$/, "$1") || fullName;
+    const avatar = node("span", "sender-avatar tone-" + colorIndex(fullName), initial(name));
+    avatar.setAttribute("aria-hidden", "true");
+    const sender = node("span", "mail-sender", name);
+    sender.title = fullName;
     const summary = node("span", "mail-summary");
     const title = node("span", "mail-subject", message.subject || t("（無主旨）"));
     const snippet = node("span", "mail-snippet", message.snippet || t("開啟以閱讀內文"));
+    for (const part of [sender, title, snippet]) part.dir = "auto";
     const origin = node("span", "mail-origin");
-    origin.append(node("span", "tag neutral", providerName(message.provider)), node("span", "", message.account_email || ""));
-    if (message.unread) origin.append(node("span", "", t("未讀")));
-    if (message.attachments?.length) origin.append(node("span", "", t("{0} 個附件", message.attachments.length)));
-    summary.append(title, snippet, origin);
+    origin.title = providerName(message.provider) + " · " + message.account_email;
+    origin.append(node("span", "source-dot " + mailboxTone(message.account_id)), node("span", "", message.account_email || ""));
+    summary.append(title, snippet);
+    const meta = node("span", "mail-meta");
     const received = node("time", "mail-date", date(message.received_at));
     if (message.received_at) received.dateTime = message.received_at;
-    row.append(sender, summary, received);
+    meta.append(received);
+    const attachments = message.attachments?.length ? t("{0} 個附件", message.attachments.length) : "";
+    if (attachments) meta.append(node("span", "attachment-count", attachments));
+    row.append(avatar, sender, origin, summary, meta);
+    row.setAttribute("aria-label", [message.unread && t("未讀"), fullName, title.textContent,
+      message.account_email, received.textContent, attachments].filter(Boolean).join(" · "));
     row.addEventListener("click", () => void openMessage(message.id));
     list.append(row);
   }
 }
 function searchNow() {
   clearTimeout(state.searchTimer);
+  $("mail-list").scrollTop = 0;
   state.query = $("mail-search").value.trim();
   state.offset = 0;
   $("clear-search").hidden = !$("mail-search").value;
   void loadMessages();
 }
+async function changeMessagePage(direction) {
+  const offset = state.offset + direction * state.limit;
+  if (offset < 0 || offset >= state.total) return;
+  state.offset = offset;
+  $("mail-list").scrollTop = 0;
+  await loadMessages();
+  if (state.page !== "inbox" || !state.authenticated || state.offset !== offset) return;
+  // On phones the document scrolls, so resetting the list alone leaves us at the bottom.
+  if ($("mail-list").getBoundingClientRect().top < 0) {
+    $("search-form").scrollIntoView({block: "start"});
+  }
+  $("mail-list").querySelector("button")?.focus({preventScroll: true});
+}
 function scheduleSearch() {
   clearTimeout(state.searchTimer);
   $("clear-search").hidden = !$("mail-search").value;
-  if (state.composing) return;
   state.searchController?.abort();
   state.searchEpoch += 1;
+  if (state.composing) return;
   state.searchTimer = setTimeout(searchNow, 300);
 }
 function clearSearch() {
@@ -573,8 +733,29 @@ function clearSearch() {
   searchNow();
   $("mail-search").focus();
 }
+function updateReaderButtons() {
+  const busy = state.reply?.busy;
+  $("reader-prev").disabled = Boolean(busy) || state.readerIndex <= 0;
+  $("reader-next").disabled = Boolean(busy) || state.readerIndex < 0 || state.readerIndex >= state.readerIds.length - 1;
+  $("reader-position").textContent = state.readerIndex < 0 ? "" :
+    numberFormat.format(state.readerIndex + 1) + " / " + numberFormat.format(state.readerIds.length);
+}
+function moveReader(direction) {
+  const id = state.readerIds[state.readerIndex + direction];
+  if (!id || !$("reader-dialog").open) return;
+  discardReply(() => {
+    const row = $("mail-list").children[state.messageIds.indexOf(id)];
+    if (row) state.triggerMap.set($("reader-dialog"), row);
+    void openMessage(id);
+  });
+}
 async function openMessage(id) {
   resetReply();
+  // Keep this page's order fixed even when a background sync changes the list.
+  if (!$("reader-dialog").open) state.readerIds = state.messageIds;
+  state.readerIndex = state.readerIds.indexOf(id);
+  updateReaderButtons();
+  $("reader-scroll").scrollTop = 0;
   state.readerController?.abort();
   const controller = new AbortController();
   state.readerController = controller;
@@ -587,13 +768,20 @@ async function openMessage(id) {
     const { message } = await api(`/api/messages/${encodeURIComponent(id)}`, { signal: controller.signal });
     if (epoch !== state.readerEpoch || !$("reader-dialog").open || !state.authenticated) return;
     title.textContent = message.subject || t("（無主旨）");
+    title.dir = "auto";
     const metadata = node("dl", "reader-meta");
+    const details = node("details", "reader-details");
+    const summary = node("summary", "", message.sender || t("寄件者不明"));
+    summary.dir = "auto";
+    summary.append(node("span", "muted", date(message.received_at, true)));
+    details.append(summary, metadata);
     const recipients = Array.isArray(message.recipients) ? message.recipients.join(", ") : message.recipients;
     for (const [label, value] of [[t("寄件者"), message.sender], [t("收件者"), recipients], [t("時間"), date(message.received_at, true) + " · Europe/Belgrade"], [t("來源"), message.account_email], [t("快取同步"), message.sync?.last_sync ? date(message.sync.last_sync, true) + " · Europe/Belgrade" : t("未記錄")], [t("同步範圍"), snapshotRange(message.sync?.days, message.sync?.per_account_limit)]]) {
       metadata.append(node("dt", "", label), node("dd", "", value || "—"));
     }
     const body = node("div", "reader-body", message.body || t("此郵件沒有可顯示的文字內文。"));
-    content.replaceChildren(title, metadata);
+    body.dir = "auto";
+    content.replaceChildren(title, details);
     if (message.body_truncated) content.append(node("p", "banner warning", t("此郵件僅同步部分內容。完整內容請至原郵箱查看。")));
     content.append(body);
     if (message.attachments?.length) {
@@ -629,6 +817,8 @@ function closeReader() {
     state.readerController?.abort(); state.readerEpoch += 1;
     resetReply();
     closeDialog($("reader-dialog"));
+    state.readerIds = [];
+    state.readerIndex = -1;
     $("reader-content").replaceChildren();
   });
 }
@@ -668,6 +858,7 @@ async function sendReply(event) {
   if (!draft || draft.busy || $("reply-form").hidden || !validateForm($("reply-form"))) return;
   draft.requestId ??= crypto.randomUUID();
   draft.busy = true;
+  updateReaderButtons();
   $("reply-error").textContent = "";
   $("reply-body").readOnly = true;
   $("cancel-reply").disabled = true;
@@ -681,6 +872,7 @@ async function sendReply(event) {
     if (state.reply !== draft) return;
     if (result.accepted !== true) throw Object.assign(new Error(), {uncertain: true});
     resetReply();
+    updateReaderButtons();
     $("reply-status").textContent = t("寄件服務已接受回覆。");
     $("close-reader").focus();
   } catch (error) {
@@ -691,6 +883,7 @@ async function sendReply(event) {
   } finally {
     if (state.reply === draft) {
       draft.busy = false;
+      updateReaderButtons();
       $("reply-body").readOnly = Boolean(uncertain);
       $("close-reader").disabled = false;
       $("cancel-reply").disabled = false;
@@ -957,6 +1150,62 @@ async function loadSetup() {
 
 const settingsCategories = ["sync", "accounts", "display", "mcp", "service"];
 
+function bindThemeControls() {
+  const presets = document.querySelectorAll("[data-theme-color]");
+  const picker = $("theme-color");
+  const hex = $("theme-hex");
+  const presetColor = button => button.dataset.themeColor || colorTheme.initial;
+
+  function render(keepInput = false) {
+    for (const button of presets) button.setAttribute("aria-pressed", String(presetColor(button) === colorTheme.current));
+    if (picker.value.toUpperCase() !== colorTheme.current) picker.value = colorTheme.current;
+    if (!keepInput) hex.value = colorTheme.current;
+    setFieldError(hex, "");
+  }
+  function choose(color, keepInput = false) {
+    colorTheme.apply(color);
+    render(keepInput);
+    const saved = colorTheme.save();
+    $("theme-note").hidden = !saved;
+    $("theme-storage-error").textContent = saved ? "" : t("無法儲存主題色，變更只會套用到這個分頁。");
+  }
+  for (const button of presets) {
+    const color = presetColor(button);
+    button.style.setProperty("--swatch", color);
+    button.addEventListener("click", () => choose(color));
+  }
+  $("reset-theme").addEventListener("click", () => choose(colorTheme.initial));
+  picker.addEventListener("input", () => {
+    colorTheme.apply(picker.value);
+    render();
+  });
+  picker.addEventListener("change", () => choose(picker.value));
+  function commitHex() {
+    const color = colorTheme.normalize(hex.value);
+    if (color) choose(color);
+    else setFieldError(hex, t("請輸入 3 或 6 位十六進位色碼，例如 #C4ADFF。"));
+  }
+  hex.addEventListener("input", () => {
+    setFieldError(hex, "");
+    // Wait for a blur or Enter before expanding shorthand so six-digit typing stays uninterrupted.
+    if (/^#?[\da-f]{6}$/i.test(hex.value)) choose(hex.value, true);
+  });
+  hex.addEventListener("change", commitHex);
+  hex.addEventListener("keydown", event => {
+    if (event.isComposing) return;
+    if (event.key === "Enter") commitHex();
+    if (event.key === "Escape") render();
+  });
+  window.addEventListener("storage", event => {
+    if (event.key !== colorTheme.preference && event.key !== null) return;
+    colorTheme.apply(event.newValue);
+    $("theme-note").hidden = false;
+    $("theme-storage-error").textContent = "";
+    render();
+  });
+  render();
+}
+
 function updateSettingsSaveRow() {
   $("settings-save-row").hidden = !state.settingsDirty && !["sync", "accounts"].includes(state.settingsCategory);
 }
@@ -1103,7 +1352,7 @@ async function saveSettings(event) {
   for (const provider of ["google", "microsoft"]) {
     const previous = state.settings?.[provider];
     const newId = $(provider + "-client-id").value.trim();
-    if (previous?.secret_configured && newId && newId !== previous.client_id && !$(provider + "-client-secret").value.trim() && !$("clear-" + provider + "-secret").checked) {
+    if (previous?.secret_configured && newId !== previous.client_id && !$(provider + "-client-secret").value.trim() && !$("clear-" + provider + "-secret").checked) {
       revealSettingsField($(provider + "-client-secret"));
       setFieldError($(provider + "-client-secret"), t("變更 Client ID 時，請一併填入新的 Secret，或勾選清除原值。"));
       $(provider + "-client-secret").focus(); return;
@@ -1249,12 +1498,14 @@ function renderAuth() {
   const registering = state.registering;
   $("login-username").required = registering;
   $("login-password").autocomplete = registering ? "new-password" : "current-password";
-  $("auth-heading").textContent = registering ? t("註冊新帳號") : t("開啟工作台");
-  $("auth-switch").textContent = registering ? t("已有帳號？登入") : t("註冊新帳號");
-  $("auth-submit").textContent = registering ? t("建立帳號") : t("登入工作台");
+  $("auth-heading").textContent = registering ? t("註冊新帳號") : t("歡迎回來");
+  $("auth-subtitle").textContent = registering ? t("使用個人帳號管理你的郵箱與 AI 授權。") : t("登入你的 MailHarbor 工作台。");
+  $("auth-question").textContent = registering ? t("已有帳號？") : t("還沒有帳號？");
+  $("auth-switch").textContent = registering ? t("登入") : t("註冊新帳號");
+  $("auth-action").textContent = registering ? t("建立帳號") : t("登入工作台");
   $("username-hint").textContent = registering
     ? t("使用者名稱須為 3–64 個字元，以英文字母或數字開頭，可包含點、底線及連字號。")
-    : t("使用部署管理密碼登入時，可留空使用者名稱。");
+    : t("管理員可留空使用者名稱。");
   $("password-hint").hidden = !registering;
   document.title = registering ? t("註冊新帳號") + " · MailHarbor" : t("登入 · MailHarbor");
 }
@@ -1312,11 +1563,30 @@ $("mail-search").addEventListener("compositionstart", () => { state.composing = 
 $("mail-search").addEventListener("compositionend", () => { state.composing = false; scheduleSearch(); });
 $("mail-search").addEventListener("input", scheduleSearch);
 $("clear-search").addEventListener("click", clearSearch);
-$("account-filter").addEventListener("change", () => { state.accountId = $("account-filter").value; state.offset = 0; void loadMessages(); });
-$("refresh-messages").addEventListener("click", () => { void loadAccounts(); void loadMessages(); });
-$("prev-page").addEventListener("click", () => { state.offset = Math.max(0, state.offset - state.limit); void loadMessages(); $("mail-list").scrollTop = 0; });
-$("next-page").addEventListener("click", () => { if (state.offset + state.limit < state.total) { state.offset += state.limit; void loadMessages(); $("mail-list").scrollTop = 0; } });
+$("account-filter").addEventListener("change", () => openMailbox($("account-filter").value));
+$("filter-all").addEventListener("click", () => { state.unreadOnly = state.hasAttachments = false; searchNow(); });
+$("filter-unread").addEventListener("click", () => { state.unreadOnly = !state.unreadOnly; searchNow(); });
+$("filter-attachments").addEventListener("click", () => { state.hasAttachments = !state.hasAttachments; searchNow(); });
+$("reset-filters").addEventListener("click", resetFilters);
+$("retry-accounts").addEventListener("click", () => void loadAccounts());
+$("refresh-messages").addEventListener("click", async () => {
+  const button = $("refresh-messages");
+  setBusy(button, true);
+  try { await Promise.all([loadAccounts(), loadMessages(), loadSetup()]); }
+  finally { setBusy(button, false); }
+});
+$("prev-page").addEventListener("click", () => void changeMessagePage(-1));
+$("next-page").addEventListener("click", () => void changeMessagePage(1));
 $("close-reader").addEventListener("click", closeReader);
+$("reader-prev").addEventListener("click", () => moveReader(-1));
+$("reader-next").addEventListener("click", () => moveReader(1));
+$("reader-dialog").addEventListener("keydown", (event) => {
+  if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || !$("reply-form").hidden) return;
+  if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+    event.preventDefault();
+    moveReader(event.key === "ArrowLeft" ? -1 : 1);
+  }
+});
 $("reader-dialog").addEventListener("cancel", (event) => { event.preventDefault(); closeReader(); });
 $("open-reply").addEventListener("click", () => {
   if (!state.reply) return;
@@ -1374,6 +1644,7 @@ $("account-form").addEventListener("submit", async (event) => {
     if (!state.authenticated) return;
   } catch (error) {
     $("account-error").textContent = errorText(error);
+    if ($("account-dialog").open) $("account-error").scrollIntoView({ block: "nearest" });
     if (error.uncertain) void loadAccounts();
     return;
   } finally {
@@ -1490,6 +1761,7 @@ for (const provider of ["google", "microsoft"]) {
     markSettingsDirty();
   });
 }
+bindThemeControls();
 // Controls stay disabled until their handlers are bound (also safe when JS fails).
 for (const button of document.querySelectorAll("[data-js-control]")) button.disabled = false;
 // IME confirmation must never accidentally submit credential/token forms.
@@ -1498,6 +1770,17 @@ for (const form of document.querySelectorAll("form")) {
     if (event.key === "Enter" && (event.isComposing || event.keyCode === 229)) event.preventDefault();
   });
 }
+document.querySelector(".skip-link").addEventListener("click", (event) => {
+  event.preventDefault();
+  $("main").focus();
+});
+document.addEventListener("keydown", (event) => {
+  if (event.key !== "/" || event.metaKey || event.ctrlKey || event.altKey || event.isComposing ||
+      !state.authenticated || state.page !== "inbox" || document.querySelector("dialog[open]") ||
+      event.target.matches("input, select, textarea, [contenteditable]")) return;
+  event.preventDefault();
+  $("mail-search").focus();
+});
 window.addEventListener("hashchange", choosePage);
 window.addEventListener("beforeunload", (event) => {
   if (state.accountDirty || state.oneTimeSecret || state.settingsDirty || $("reply-body").value) { event.preventDefault(); event.returnValue = ""; }

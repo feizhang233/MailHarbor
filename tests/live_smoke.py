@@ -242,8 +242,13 @@ def check_languages(browser, origin, password):
         page.locator("#category-accounts").click()
         page.locator("#google-client-id").fill("draft-client-id")
         page.locator("#category-display").click()
+        page.locator('[data-theme-color="#91BEFF"]').click()
+        expect(page.locator("#theme-hex")).to_have_value("#91BEFF")
         page.locator("#settings-language").select_option("fr")
         expect(page.locator("#settings-title")).to_have_text("Paramètres")
+        expect(page.locator("#theme-heading")).to_have_text("Couleur du thème")
+        expect(page.locator("#theme-hex")).to_have_value("#91BEFF")
+        page.locator("#reset-theme").click()
         page.locator("#category-accounts").click()
         expect(page.locator("#google-client-id")).to_have_value("draft-client-id")
         expect(page.locator("#settings-dirty")).not_to_have_text("You have unsaved changes.")
@@ -283,6 +288,42 @@ def check_oauth_reply_opt_in(page, checkbox, button):
     page.unroute(path)
 
 
+def check_theme_controls(page, other_tab):
+    from playwright.sync_api import expect
+
+    color = page.locator("#theme-color")
+    code = page.locator("#theme-hex")
+    selected = page.locator('[data-theme-color][aria-pressed="true"]')
+    expect(selected).to_have_text("Lavender")
+    expect(color).to_have_value("#c4adff")
+    page.locator('[data-theme-color="#08766B"]').click()
+    expect(color).to_have_value("#08766b")
+    expect(other_tab.locator("#theme-hex")).to_have_value("#08766B")
+    color.fill("#16324a")
+    expect(selected).to_have_count(0)
+    expect(code).to_have_value("#16324A")
+    expect(other_tab.locator("#page-accounts .button.primary").first).to_have_css("background-color", "rgb(22, 50, 74)")
+    code.fill("not-a-color")
+    code.press("Enter")
+    expect(code).to_have_attribute("aria-invalid", "true")
+    expect(page.locator("#theme-hex-error")).to_be_visible()
+    assert page.evaluate("localStorage.getItem('mailharbor.theme')") == "#16324A"
+    code.press("Escape")
+    expect(code).to_have_value("#16324A")
+    code.fill("3bc")
+    code.press("Enter")
+    expect(color).to_have_value("#33bbcc")
+    expect(page.locator("#theme-hex-error")).to_be_hidden()
+    code.fill("#FFDD99")
+    other_tab.reload()
+    expect(other_tab.locator("#theme-hex")).to_have_value("#FFDD99")
+    expect(other_tab.locator("#page-accounts .button.primary").first).to_have_css("background-color", "rgb(255, 221, 153)")
+    page.locator("#reset-theme").click()
+    expect(selected).to_have_text("Lavender")
+    expect(other_tab.locator("#theme-hex")).to_have_value("#C4ADFF")
+    assert page.evaluate("Object.keys(localStorage)") == ["mailharbor.language"]
+
+
 def check_member_workspaces(browser, origin):
     from playwright.sync_api import expect
 
@@ -318,6 +359,7 @@ def check_member_workspaces(browser, origin):
         other_tab = context.new_page()
         other_tab.goto(origin + "/#accounts")
         expect(other_tab.locator("#accounts-list")).to_contain_text("signup-fixture@example.test")
+        check_theme_controls(page, other_tab)
         page.locator("#logout").click()
         expect(other_tab.locator("#login-view")).to_be_visible()
         page.locator("#auth-switch").click()
@@ -345,6 +387,58 @@ def check_member_workspaces(browser, origin):
         assert origin + "/api/diagnostics" not in member_requests
     finally:
         context.close()
+
+
+def check_inbox(page):
+    from playwright.sync_api import expect
+
+    rows = page.locator(".mail-row")
+    expect(rows).to_have_count(30)
+    # A visually broken list can still be clickable and pass the flow assertions.
+    assert rows.first.evaluate("el => getComputedStyle(el).display === 'grid'")
+    page.locator("#next-page").click()
+    expect(rows).to_have_count(2)
+    expect(rows.last).to_contain_text("Sample 31")
+    page.locator("#filter-attachments").click()
+    expect(rows.first).to_contain_text("Sample 2")
+    page.locator("#filter-unread").click()
+    expect(rows).to_have_count(1)
+    expect(rows.first).to_contain_text("Sample 31")
+    page.locator(".mailbox-link").first.click()
+    expect(page.locator("#account-filter")).not_to_have_value("")
+    page.keyboard.press("/")
+    search = page.locator("#mail-search")
+    expect(search).to_be_focused()
+    search.fill("CI fixture")
+    expect(page.locator("#mail-list .empty-state")).to_be_visible()
+    assert "fixture" not in page.url and "fixture" not in page.evaluate("JSON.stringify(localStorage)")
+    page.locator("#reset-filters").click()
+    expect(rows).to_have_count(30)
+    expect(page.locator("#account-filter")).to_have_value("")
+    expect(search).to_have_value("")
+    expect(page.locator("#filter-all")).to_have_attribute("aria-pressed", "true")
+
+    rows.first.click()
+    expect(page.locator("#reader-prev")).to_be_disabled()
+    page.locator("#open-reply").click()
+    draft = page.locator("#reply-body")
+    draft.fill("Unsaved")
+    page.keyboard.press("ArrowRight")
+    expect(draft).to_be_focused()
+    page.locator("#reader-next").click()
+    expect(page.locator("#confirm-cancel")).to_be_focused()
+    page.locator("#confirm-cancel").click()
+    expect(draft).to_have_value("Unsaved")
+    page.locator("#reader-next").click()
+    page.locator("#confirm-action").click()
+    expect(page.locator("#reader-title")).to_have_text("Sample 1")
+    expect(draft).to_have_value("")
+    page.keyboard.press("ArrowRight")
+    expect(page.locator("#reader-title")).to_have_text("Sample 2")
+    page.keyboard.press("ArrowLeft")
+    expect(page.locator("#reader-title")).to_have_text("Sample 1")
+    page.keyboard.press("Escape")
+    expect(rows.nth(1)).to_be_focused()
 
 
 def check_web_reply(page):
@@ -404,9 +498,17 @@ def browser_smoke(origin, password):
         page.locator("#login-password").fill("wrong-password")
         page.locator("#login-form button[type=submit]").click()
         expect(page.locator("#login-error")).not_to_be_empty()
+        catalog = []
+        page.route("**/api/providers", lambda route: catalog.append(route))
         page.locator("#login-password").fill(password)
         page.locator("#login-form button[type=submit]").click()
         expect(page.locator("#app-view")).to_be_visible()
+        expect(page.locator(".mail-row").first).to_be_visible()
+        assert len(catalog) == 1, "Cached mail should load before the provider catalog returns"
+        catalog.pop().continue_()
+        page.unroute("**/api/providers")
+        expect(page.locator("#provider-select option").first).to_be_attached()
+        check_inbox(page)
         page.locator("#mail-search").fill("CI fixture")
         expect(page.locator("#mail-list button")).to_have_count(1)
         page.locator("#mail-list button").first.click()
@@ -523,11 +625,12 @@ def main():
                                   cwd=ROOT, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
         try:
             deadline = time.monotonic() + 30
+            local = urllib.request.build_opener(urllib.request.ProxyHandler({}))
             while time.monotonic() < deadline:
                 if server.poll() is not None:
                     raise RuntimeError("Fixture server exited before startup: " + server.stderr.read())
                 try:
-                    with urllib.request.urlopen(origin + "/health", timeout=1) as response:
+                    with local.open(origin + "/health", timeout=1) as response:
                         if response.status == 200:
                             break
                 except OSError:
@@ -538,7 +641,7 @@ def main():
             asyncio.run(bridge_smoke(origin, fixture["token"]))
             asyncio.run(bridge_smoke(origin, fixture["reply_token"], allow_reply=True))
             browser_smoke(origin, fixture["password"])
-            print("Live fixture smoke passed: HTTP app, stdio MCP bridge, signup, isolated workspaces, login, mailbox routing, reply acceptance and retry, scoped keys, settings, language switching and responsive navigation.")
+            print("Live fixture smoke passed: HTTP app, stdio MCP bridge, signup, isolated workspaces, login, mailbox routing, reply acceptance and retry, scoped keys, settings, language and theme switching and responsive navigation.")
         finally:
             server.terminate()
             try:

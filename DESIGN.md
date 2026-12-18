@@ -2,22 +2,33 @@
 {
   "version": "alpha",
   "name": "MailHarbor",
-  "description": "A personal mail control room: compact blue-grey workspace, harbor-green actions, clearly separated account lanes.",
+  "description": "A private mail workspace with a customizable lavender theme, compact inbox and plain-text reader.",
   "colors": {
-    "primary": "#11695E", "primary-hover": "#0B5148", "primary-soft": "#E4F1ED",
-    "ink": "#172F3C", "muted": "#506773", "background": "#F0F4F6", "surface": "#FFFFFF",
-    "line": "#CAD6DD", "line-soft": "#E4EBEF", "rail": "#183B4A", "rail-ink": "#E9F2F5",
-    "rail-muted": "#B5CAD3", "danger": "#AB3441", "danger-soft": "#FFF0F1",
-    "warning": "#825216", "warning-soft": "#FFF5E3", "focus": "#176BA0",
-    "scrollbar-thumb": "#8CA2AC", "scrollbar-track": "#E4EBEF", "scrollbar-hover": "#687F8B",
-    "scrollbar-active": "#506773"
+    "accent": "#C4ADFF", "on-accent": "var(--color-rail-ink)", "accent-hover": "color-mix(in srgb, var(--color-accent), black 7%)",
+    "primary": "#6141B4", "primary-hover": "color-mix(in srgb, var(--color-primary), black 24%)",
+    "primary-soft": "color-mix(in srgb, var(--color-primary) 11%, white)",
+    "ink": "color-mix(in srgb, var(--color-primary) 12%, #201D29)",
+    "muted": "color-mix(in srgb, var(--color-primary) 12%, #63616D)",
+    "background": "color-mix(in srgb, var(--color-primary) 4%, white)", "surface": "#FFFFFF",
+    "unread": "color-mix(in srgb, var(--color-primary) 3%, white)",
+    "line": "color-mix(in srgb, var(--color-primary) 15%, #EBEAF0)",
+    "line-soft": "color-mix(in srgb, var(--color-primary) 7%, #F8F7FA)",
+    "rail": "color-mix(in srgb, var(--color-primary) 8%, white)",
+    "rail-ink": "color-mix(in srgb, var(--color-primary) 38%, #16131F)",
+    "rail-muted": "color-mix(in srgb, var(--color-primary) 21%, #54515E)",
+    "rail-active": "color-mix(in srgb, var(--color-primary) 19%, white)",
+    "danger": "#AB3441", "danger-soft": "#FFF0F1", "warning": "#825216", "warning-soft": "#FFF5E3",
+    "focus": "var(--color-primary)", "sky": "color-mix(in srgb, var(--color-primary) 10%, white)",
+    "code": "var(--color-rail-ink)", "scrollbar-thumb": "color-mix(in srgb, var(--color-primary) 24%, #AEAAB6)",
+    "scrollbar-track": "var(--color-line-soft)", "scrollbar-hover": "var(--color-rail-muted)",
+    "scrollbar-active": "var(--color-rail-ink)"
   },
   "typography": {
     "body": {"fontFamily": "-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang TC', 'Microsoft JhengHei', sans-serif", "fontSize": "0.9375rem", "lineHeight": "1.65"},
     "display": {"fontFamily": "'Avenir Next', 'Segoe UI', 'PingFang TC', sans-serif", "fontSize": "1.75rem", "lineHeight": "1.25"},
     "mono": {"fontFamily": "'SFMono-Regular', Consolas, monospace", "fontSize": "0.8125rem", "lineHeight": "1.6"}
   },
-  "rounded": {"control": "0.5rem", "panel": "0.875rem", "badge": "2rem"},
+  "rounded": {"control": "0.625rem", "panel": "1rem", "badge": "2rem"},
   "spacing": {"xs": "0.375rem", "sm": "0.75rem", "md": "1rem", "lg": "1.5rem", "xl": "2rem", "page-max": "88rem"},
   "components": {"button": {}, "field": {}, "dialog": {}, "status": {}, "mail-row": {}}
 }
@@ -27,15 +38,13 @@
 
 ## Overview
 
-MailHarbor gives each account a private mailbox workspace. Each user can connect mailboxes, read and reply to synchronized messages. AI clients receive read access by default. Mailbox owners can also grant reply access. The navigation rail identifies the signed-in user beside the logout control. The physical reference is a harbor dispatch board: a quiet persistent navigation rail, account labels beside each message, explicit timestamps, and green connection states. The memorable signature is the compact mailbox routing strip above the inbox, showing the actual scope of synchronized mail.
+Each user can connect mailboxes, search synchronized messages and reply with the original mailbox. AI access defaults to read-only. The signed-in identity stays next to the logout control. Message text and mailbox names retain their original languages. The interface offers seven languages and shows dates in Europe/Belgrade time.
 
-This is a product interface, not a marketing page. The audience uses desktop and phone, with a selectable interface language and arbitrary multilingual email content. Europe/Belgrade is the displayed timestamp timezone. No Japan-market business scope is implied. The evidence is CONTRACT.md and the user's multi-mailbox/VPS request. Avoid oversized dashboards, fictional statistics, decorative maritime images, and cards that conceal synchronization failures.
-
-Token ownership is Model A: this frontmatter is the source; `scripts/generate_ui_tokens.py` produces `mailhub/static/tokens.css`. Components consume those custom properties. `--color-*`, `--font-*`, `--text-*`, `--leading-*`, `--radius-*`, and `--space-*` directly map to the corresponding frontmatter paths. Do not edit the generated file. `--check` detects drift.
+The JSON frontmatter owns shared design tokens. Run `python3 scripts/generate_ui_tokens.py` after editing it and use `--check` to verify the generated `mailhub/static/tokens.css` file.
 
 ## Colors
 
-The blue-grey background separates workspace from white reading surfaces. Harbor green means actionable connection or successful availability; red is reserved for errors and destructive confirmation. Warning text is amber-brown on pale amber. Every status also has a text label. The rail is dark teal with pale text, while forms and reading content remain light. This first version has one light theme. Forced-color mode preserves system borders and focus. Scrollbars share the defined global thumb, track, hover, and active tokens.
+The default lavender accent fills action buttons. A darker shade defines links, focus rings, unread indicators and the tints of the navigation rail and other surfaces. The color picker sets the exact accent. `theme.js` adapts the foreground and derives a darker shade for legibility. The six mailbox colors in `app.css` connect each shortcut to its source address in the list and stay stable across themes. The address identifies the account even when colors repeat. Warnings use amber, while failures and destructive actions use red. Forced colors preserve outlines and focus.
 
 ## Typography
 
@@ -43,7 +52,11 @@ System body fonts avoid external requests and font swaps and cover Traditional C
 
 ## Layout
 
-Desktop has a 224px navigation rail and fluid content with a maximum 88rem width. The mail list uses a stable five-row minimum footprint and 30-item server pagination. Each mail row has sender, subject/snippet, mailbox, and time; small screens reflow these into two columns without removing data. At 760px the rail becomes a top navigation with the wordmark and logout in separate grid cells. At 480px and below the destinations use two columns. A short desktop viewport scrolls the rail independently so logout stays reachable. Forms and account/token screens scroll in the document; only dialogs and the mail list have bounded local scrolling. Avoid application-wide fixed-height overflow traps.
+At sign-in the language selector sits above the form. The local harbor illustration occupies the other half of the desktop layout and becomes a short banner on mobile. Short mobile viewports omit the illustration to keep the form within reach.
+
+Desktop uses a 224–270px rail and fluid content up to 88rem. The header shows the latest successful sync and links to accounts with errors. A collapsible setup checklist uses server progress. The inbox groups search, mailbox selection, filters, 30-message pages and pagination. Sync targets and cache limits appear below the list. Each row shows the sender, source address, subject, preview and time. Bold text and a dot indicate unread mail.
+
+At 860px and below the rail becomes top navigation, the mailbox selector replaces sidebar shortcuts and the document scrolls through messages. Narrow screens allow navigation labels to wrap. Dialog headers stay in view while their contents scroll. At larger sizes the rail and message list scroll independently.
 
 ## Elevation & Depth
 
@@ -51,17 +64,17 @@ Use borders and tonal hierarchy for normal surfaces. Only dialogs and transient 
 
 ## Shapes
 
-Controls use the control radius, panels and dialogs use the panel radius, and metadata badges use the badge radius. The wordmark's three short account lines are the only decorative mark. Lists use thin separators rather than individual floating cards.
+Controls and panels use their respective radii. Thin separators divide messages. The local envelope mark doubles as the favicon. Inline SVG symbols supply interface icons, with accessible labels on icon-only controls.
 
 ## Components
 
-Shared `.button` recipes separate solid primary, outline neutral, text/ghost, and danger confirmation. Busy buttons retain labels and dimensions, expose `aria-busy`, and are disabled. Field errors use a persistent reserved line, `aria-invalid`, and `aria-describedby`. Password and token fields are masked with a shared accessible reveal control. Native select popup geometry is explicitly platform-owned. All forms opt out of browser validation bubbles and use shared validation helpers.
+Shared `.button` recipes separate solid primary, outline neutral, text/ghost, and danger confirmation. Busy buttons retain labels and dimensions, expose `aria-busy`, and are disabled. Field errors appear next to their input and use `aria-invalid` and `aria-describedby`. Password and token fields are masked with a shared accessible reveal control. Native select popup geometry is explicitly platform-owned. All forms opt out of browser validation bubbles and use shared validation helpers.
 
 Navigation uses real links with `aria-current`; each destination sets a localized document title. Search has its own clear button, a 300ms IME-aware debounce, request cancellation, and memory-only state. Mail rows are semantic buttons, and the reader renders untrusted content only as text. Statuses never claim server synchronization before it completes.
 
 The settings page reuses the same panel, field, confirmation, and copy controls. It keeps synchronization controls together, places each provider's credentials and callback in its own section, and explains masked-secret preservation before Save. The setup checklist uses actual server-returned completion evidence, never decorative progress. AI connection selection uses platform-owned native selects and a single configuration panel; OAuth applications and manual tokens remain distinct lists. OAuth consent displays the requesting application's self-reported name, full callback URI, resource, and complete access scope before the explicit decision.
 
-Dialogs use `<dialog>.showModal()` with labeled titles, scrollable bodies, Escape behavior, and restoration of trigger focus. Destructive actions initially focus Cancel. One shared status region provides polite acknowledgements; persistent errors remain inline. Native dialogs, external assets, hidden message tracking images, and HTML rendering are excluded.
+Dialogs use `<dialog>.showModal()` with labeled titles, scrollable bodies, Escape behavior, and restoration of trigger focus. Destructive actions initially focus Cancel. One shared status region provides polite acknowledgements; persistent errors remain inline. The interface uses local assets and displays plain text without loading message images.
 
 Motion is limited to a 120ms color transition and an indeterminate spinner. Reduced-motion disables animation. Dynamic content reserves empty/loading space. The language is direct: 連接郵箱、同步、斷開連接、建立存取金鑰、撤銷金鑰. Format dates and numbers using the selected interface language and display the Europe/Belgrade timezone.
 

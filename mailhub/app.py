@@ -4,6 +4,7 @@ import asyncio
 import hmac
 import re
 import secrets
+import sqlite3
 import time
 from collections import defaultdict, deque
 from contextlib import asynccontextmanager
@@ -107,8 +108,8 @@ class SettingsInput(BaseModel):
     google_client_secret: str | None = Field(default=None, max_length=4096)
     microsoft_client_id: str | None = Field(default=None, max_length=1024)
     microsoft_client_secret: str | None = Field(default=None, max_length=4096)
-    clear_google_secret: bool = False
-    clear_microsoft_secret: bool = False
+    clear_google_secret: bool = Field(default=False, strict=True)
+    clear_microsoft_secret: bool = Field(default=False, strict=True)
 
 
 class BodyLimitMiddleware:
@@ -261,8 +262,7 @@ def create_app(settings: Settings, store: Store | None = None):
     oauth_server = OAuthServer(lambda: settings, store, owner_session=session_for)
     app.state.oauth_server = oauth_server
 
-    @app.middleware("http")
-    async def boundaries(request: Request, call_next):
+    async def dispatch_request(request: Request, call_next):
         path = request.url.path
         origin = request.headers.get("origin")
         response = None
@@ -272,7 +272,8 @@ def create_app(settings: Settings, store: Store | None = None):
             if origin and origin != settings.public_url:
                 response = JSONResponse({"detail": "Origin not allowed"}, status_code=403)
             else:
-                token = auth[7:] if auth.startswith("Bearer ") else ""
+                scheme, _, credentials = auth.partition(" ")
+                token = credentials.lstrip(" ") if scheme.lower() == "bearer" else ""
                 access = None
                 if token and len(token) <= 4096:
                     access = await asyncio.to_thread(store.token_access, token)
@@ -290,9 +291,13 @@ def create_app(settings: Settings, store: Store | None = None):
             session = session_for(request)
             if session:
                 request.state.user_id = session["user_id"]
-            # OAuth callback is still session-bound and separately validates one-use state.
             if not public and not session:
-                response = JSONResponse({"detail": "登入已過期，請重新登入。"}, status_code=401)
+                # Mailbox callbacks are browser navigations. Never leave a provider
+                # authorization code in the address bar when the session has expired.
+                if request.method == "GET" and path in ("/api/oauth/gmail/callback", "/api/oauth/microsoft/callback"):
+                    response = RedirectResponse("/?connection_error=1", status_code=303)
+                else:
+                    response = JSONResponse({"detail": "登入已過期，請重新登入。"}, status_code=401)
             else:
                 mutation = request.method not in ("GET", "HEAD", "OPTIONS")
                 if mutation and origin != settings.public_url:
@@ -302,8 +307,19 @@ def create_app(settings: Settings, store: Store | None = None):
                     if not csrf.isascii() or not hmac.compare_digest(csrf, session["csrf"]):
                         response = JSONResponse({"detail": "頁面驗證已過期，請重新整理。"},
                                                 status_code=403 if mutation else 401)
-        if response is None:
-            response = await call_next(request)
+        return response if response is not None else await call_next(request)
+
+    @app.middleware("http")
+    async def boundaries(request: Request, call_next):
+        try:
+            response = await dispatch_request(request, call_next)
+        except sqlite3.OperationalError:
+            # Bearer lookups precede FastAPI's route exception handlers. Protect
+            # those failures too, without exposing database paths or prompting login.
+            if request.url.path.startswith("/oauth/"):
+                response = JSONResponse({"error": "temporarily_unavailable"}, status_code=503)
+            else:
+                response = JSONResponse({"detail": "無法完成要求，請稍後重試。"}, status_code=503)
         response.headers["Cache-Control"] = "no-store"
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Referrer-Policy"] = "no-referrer"
@@ -440,7 +456,7 @@ def create_app(settings: Settings, store: Store | None = None):
             clear = data.get("clear_" + provider + "_secret", False)
             if clear and secret:
                 raise HTTPException(400, "不能同時清除及填寫同一個 Client Secret。")
-            if new_id and new_id != values[id_key] and values[secret_key] and not (secret or clear):
+            if new_id != values[id_key] and values[secret_key] and not (secret or clear):
                 raise HTTPException(400, "變更 Client ID 時，請同時更新或明確清除對應 Client Secret。")
             values[id_key] = new_id
             if clear:
@@ -474,8 +490,11 @@ def create_app(settings: Settings, store: Store | None = None):
 
     @app.post("/api/diagnostics", dependencies=[Depends(require_admin)])
     async def diagnostics(user_id: UserId):
-        db_ok = await asyncio.to_thread(store.check_database)
-        accounts = await asyncio.to_thread(store.accounts, user_id=user_id)
+        try:
+            db_ok = await asyncio.to_thread(store.check_database)
+            accounts = await asyncio.to_thread(store.accounts, user_id=user_id) if db_ok else []
+        except sqlite3.DatabaseError:
+            db_ok, accounts = False, []
         checks = [
             {"id": "database", "name": "加密資料庫", "status": "pass" if db_ok else "fail", "detail": "本機 SQLite 完整性檢查。"},
             {"id": "origin", "name": "服務網址", "status": "pass" if settings.secure else "warning", "detail": settings.public_url + "；此檢查未驗證外部 DNS 或 TLS 憑證。"},
@@ -492,15 +511,16 @@ def create_app(settings: Settings, store: Store | None = None):
         return {"accounts": store.accounts(user_id=user_id)}
 
     @app.post("/api/accounts/imap")
-    async def add_imap(payload: ImapInput, user_id: UserId):
+    async def add_imap(payload: ImapInput, user_id: UserId, request: Request):
         catalog = providers.provider_catalog(settings)
         email = payload.email.strip()
+        address = re.fullmatch(r"[^@\s]+@([^@\s]+)", email)
+        if not address:
+            raise HTTPException(400, "請提供有效的郵箱地址。")
         host = payload.host.strip()
         preset = next((p for p in catalog if p["id"] == payload.provider), None)
         if payload.provider == "custom" and not host:
-            address = re.fullmatch(r"[^@\s]+@([^@\s]+)", email)
-            if address:
-                preset = next((p for p in catalog if p.get("email_domain") == address[1].lower()), preset)
+            preset = next((p for p in catalog if p.get("email_domain") == address[1].lower()), preset)
         if not preset or preset["kind"] != "imap":
             raise HTTPException(400, "請選擇支援 IMAP 的郵箱服務。")
         preset_host = preset.get("host", "")
@@ -512,19 +532,26 @@ def create_app(settings: Settings, store: Store | None = None):
         if preset["id"] == "custom" and payload.smtp_host.strip():
             credentials.update(smtp_host=payload.smtp_host.strip(), smtp_port=payload.smtp_port)
         identity = await asyncio.to_thread(providers.probe_imap, credentials)
+        if not session_for(request):
+            raise HTTPException(401, "登入已過期，請重新登入。")
         try:
-            account = await asyncio.to_thread(store.save_account, preset["id"], identity, credentials, payload.label, user_id=user_id)
+            account = await asyncio.to_thread(store.save_account, preset["id"], identity, credentials, payload.label.strip(), user_id=user_id)
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from None
         sync.schedule(user_id, account["id"], repeat_if_running=True)
         return {"account": account}
 
+    def mailbox_client_id(provider):
+        if provider == "gmail":
+            return settings.google_client_id if settings.google_client_secret else ""
+        if provider == "microsoft":
+            return settings.microsoft_client_id if settings.microsoft_client_secret else ""
+        raise HTTPException(404, "不支援此授權服務。")
+
     @app.post("/api/oauth/{provider}/start")
     async def oauth_start(provider: str, request: Request, payload: ReplyPermissionInput | None = None):
-        if provider not in ("gmail", "microsoft"):
-            raise HTTPException(404, "不支援此授權服務。")
-        preset = next(p for p in providers.provider_catalog(settings) if p["id"] == provider)
-        if not preset["configured"]:
+        client_id = mailbox_client_id(provider)
+        if not client_id:
             raise HTTPException(503, "管理員尚未設定此服務的 OAuth 憑證。")
         for key in list(oauth_states):
             if oauth_states[key]["expires"] < time.time():
@@ -533,7 +560,8 @@ def create_app(settings: Settings, store: Store | None = None):
         challenge = pkce_challenge(verifier)
         allow_reply = payload.allow_reply if payload else False
         oauth_states[state] = {"provider": provider, "verifier": verifier, "allow_reply": allow_reply,
-                               "sid": request.cookies["mailharbor_session"], "expires": time.time() + 600, "settings": settings}
+                               "sid": request.cookies["mailharbor_session"], "expires": time.time() + 600,
+                               "client_id": client_id}
         return {"url": providers.oauth_authorize_url(provider, settings, state, challenge, allow_reply=allow_reply)}
 
     @app.get("/api/oauth/{provider}/callback")
@@ -543,12 +571,16 @@ def create_app(settings: Settings, store: Store | None = None):
                 or not hmac.compare_digest(pending["sid"], request.cookies.get("mailharbor_session", ""))):
             return RedirectResponse("/?connection_error=1", status_code=303)
         del oauth_states[state]
-        if pending["expires"] < time.time() or error or not code or len(code) > 8192:
+        if (pending["expires"] < time.time() or error or not code or len(code) > 8192
+                or pending["client_id"] != mailbox_client_id(provider)):
             return RedirectResponse("/?connection_error=1", status_code=303)
         try:
-            credentials = await asyncio.to_thread(providers.oauth_exchange, provider, pending["settings"], code,
+            credentials = await asyncio.to_thread(providers.oauth_exchange, provider, settings, code,
                                                   pending["verifier"], allow_reply=pending["allow_reply"])
             identity = await asyncio.to_thread(providers.identify_oauth, provider, credentials)
+            # The provider calls can outlive a logout or an administrator changing apps.
+            if not session_for(request) or pending["client_id"] != mailbox_client_id(provider):
+                return RedirectResponse("/?connection_error=1", status_code=303)
             account = await asyncio.to_thread(store.save_account, provider, identity, credentials, user_id=user_id)
         except Exception:
             return RedirectResponse("/?connection_error=1", status_code=303)
@@ -571,10 +603,12 @@ def create_app(settings: Settings, store: Store | None = None):
         return {"ok": True}
 
     @app.get("/api/messages")
-    def messages(user_id: UserId, q: str = "", account_id: str | None = None, offset: int = 0, limit: int = 30):
+    def messages(user_id: UserId, q: str = "", account_id: str | None = None, offset: int = 0, limit: int = 30,
+                 unread_only: bool = False, has_attachments: bool = False):
         if not valid_search(q, limit, offset):
             raise HTTPException(400, "搜尋範圍無效。")
-        result = store.search(q, account_id, limit, offset, user_id=user_id)
+        result = store.search(q, account_id, limit, offset, user_id=user_id,
+                              unread_only=unread_only, has_attachments=has_attachments)
         result["coverage"] = coverage()
         return result
 
@@ -657,7 +691,9 @@ def create_app(settings: Settings, store: Store | None = None):
 
     app.mount("/static", StaticFiles(directory=static, check_dir=False), name="static")
     app.include_router(oauth_server.router)
-    app.mount("/", mcp_app)
+    # A root mount wins over FastAPI's method checks and turns unrelated API
+    # errors into the MCP application's plain-text 404 response.
+    app.add_route("/mcp", mcp_app, name="mcp", include_in_schema=False)
     return app
 
 

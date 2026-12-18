@@ -167,8 +167,9 @@ class Store:
         folder = credentials.get("folder", "INBOX")
         with self.db() as db:
             db.execute("BEGIN IMMEDIATE")
-            previous = db.execute("SELECT id,credentials FROM accounts WHERE owner_id=? AND provider=? AND provider_uid=? AND folder=?",
-                                  (user_id, provider, identity["provider_uid"], folder)).fetchone()
+            previous = db.execute("""SELECT id,credentials,label,email FROM accounts
+                WHERE owner_id=? AND provider=? AND provider_uid=? AND folder=?""",
+                (user_id, provider, identity["provider_uid"], folder)).fetchone()
             if provider in ("gmail", "microsoft") and not credentials.get("refresh_token"):
                 stored = self.decrypt(previous["credentials"]) if previous else {}
                 if (not stored.get("refresh_token") or not credentials.get("client_id")
@@ -178,6 +179,8 @@ class Store:
             if not previous and db.execute("SELECT COUNT(*) FROM accounts WHERE owner_id=?", (user_id,)).fetchone()[0] >= 50:
                 raise ValueError("此個人服務最多連接 50 個郵箱；現有帳號仍可重新授權。")
             account_id = previous["id"] if previous else secrets.token_hex(12)
+            if not label and previous and previous["label"] != previous["email"]:
+                label = previous["label"]
             db.execute("""INSERT INTO accounts(id,owner_id,provider,provider_uid,email,label,credentials,folder)
                 VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(owner_id,provider,provider_uid,folder) DO UPDATE SET
                 email=excluded.email,label=excluded.label,credentials=excluded.credentials,
@@ -259,29 +262,44 @@ class Store:
         result["sync"] = {"last_sync": r["last_sync"], "days": r["snapshot_days"], "per_account_limit": r["snapshot_limit"]}
         return result
 
-    def search(self, query="", account_id=None, limit=30, offset=0, *, user_id="owner"):
+    def _matching_keys(self, db, args, query, unread_only, has_attachments):
+        # The filters need encrypted fields. Scan once and sort only matching
+        # keys, so SQLite never has to sort the entire mailbox's payloads.
+        matches = []
+        for row in db.execute("SELECT m.received_at,m.id,m.payload" + _MESSAGE_SCOPE, args):
+            message = self.decrypt(row["payload"])
+            if unread_only and not message.get("unread"):
+                continue
+            if has_attachments and not message.get("attachments"):
+                continue
+            if query and not any(query in str(message.get(field, "")).casefold()
+                                 for field in ("subject", "sender", "recipients", "body")):
+                continue
+            matches.append((row["received_at"], row["id"]))
+        matches.sort(reverse=True)
+        return matches
+
+    def search(self, query="", account_id=None, limit=30, offset=0, *, user_id="owner",
+               unread_only=False, has_attachments=False):
         query = query.casefold().strip()
         args = (user_id, account_id or None, account_id or None)
-        select = f"SELECT {_MESSAGE_COLUMNS}" + _MESSAGE_SCOPE + " ORDER BY m.received_at DESC,m.id DESC"
+        select = f"SELECT {_MESSAGE_COLUMNS}" + _MESSAGE_SCOPE
+        order = " ORDER BY m.received_at DESC,m.id DESC"
         with self.db() as db:
-            if query:
-                total = 0
-                rows = db.execute(select, args)
+            # Both reads must describe the same snapshot during a concurrent sync.
+            db.execute("BEGIN")
+            if query or unread_only or has_attachments:
+                matches = self._matching_keys(db, args, query, unread_only, has_attachments)
+                total = len(matches)
+                ids = [key for _, key in matches[offset:offset + limit]]
+                placeholders = ",".join("?" for _ in ids)
+                rows = db.execute(select + f" AND m.id IN ({placeholders})" + order, (*args, *ids)) if ids else ()
             else:
-                # Both reads must describe the same snapshot during a concurrent sync.
-                db.execute("BEGIN")
                 total = db.execute("SELECT COUNT(*)" + _MESSAGE_SCOPE, args).fetchone()[0]
-                rows = db.execute(select + " LIMIT ? OFFSET ?", (*args, limit, offset))
+                rows = db.execute(select + order + " LIMIT ? OFFSET ?", (*args, limit, offset))
             found = []
             for row in rows:
                 message = self._message(row)
-                if query:
-                    haystack = " ".join(str(message.get(k, "")) for k in ("subject", "sender", "recipients", "body"))
-                    if query not in haystack.casefold():
-                        continue
-                    total += 1
-                    if not offset < total <= offset + limit:
-                        continue
                 message.pop("body", None)
                 found.append(message)
         return {"messages": found, "total": total, "offset": offset, "limit": limit}

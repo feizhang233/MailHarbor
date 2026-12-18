@@ -1,6 +1,6 @@
 """Synthetic provider fixture for CI only; never connects to a real mailbox."""
 import argparse
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 import os
@@ -34,12 +34,22 @@ def create_fixture(data_dir, origin):
     def fetch(supplied, limit, days):
         if supplied["email"] != identity["email"]:
             return []
-        return [{"remote_id": "ci-fixture-mail", "subject": "CI fixture <script>window.__mailXss=1</script>",
+        now = datetime.now(timezone.utc)
+        first = {"remote_id": "ci-fixture-mail", "subject": "CI fixture <script>window.__mailXss=1</script>",
                  "sender": "Fixture <sender@example.test>", "recipients": "fixture@example.test",
                  "reply_recipients": ["replies@example.test"], "reply_message_id": "<fixture@example.test>",
-                 "received_at": datetime.now(timezone.utc).isoformat(), "snippet": "Synthetic test message",
+                 "received_at": now.isoformat(), "snippet": "Synthetic test message",
                  "body": '<img src=x onerror="window.__mailXss=1">\nCI fixture body. This is synthetic test data.',
-                 "unread": True, "attachments": []}]
+                 "unread": True, "attachments": []}
+        # The only unread attachment is on page two of the unfiltered inbox.
+        messages = [first]
+        for index in range(1, 32):
+            messages.append({
+                **first, "remote_id": f"sample-{index}", "subject": f"Sample {index}",
+                "received_at": (now - timedelta(minutes=index)).isoformat(), "body": f"Sample body {index}",
+                "unread": index == 31, "attachments": [{"filename": "report.txt"}] if index in (2, 31) else [],
+            })
+        return messages[:limit]
 
     providers._imap_open = Mock()
     providers._fetch_imap = fetch

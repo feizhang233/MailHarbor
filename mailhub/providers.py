@@ -18,7 +18,7 @@ from email import policy
 from email.errors import HeaderParseError, NonASCIILocalPartDefect
 from email.header import decode_header, make_header
 from email.message import EmailMessage
-from email.parser import BytesParser
+from email.parser import BytesParser, Parser
 from email.utils import format_datetime, make_msgid, parsedate_to_datetime
 from html.parser import HTMLParser
 from urllib.parse import parse_qs, quote, urlencode, urlsplit
@@ -278,21 +278,30 @@ class _TextHTML(HTMLParser):
         super().__init__(convert_charrefs=True)
         self.parts = []
         self.hidden = 0
+        self.in_head = False
 
     def handle_starttag(self, tag, attrs):
-        if tag in {"script", "style", "head", "template"}:
+        if tag == "head":
+            self.in_head = True
+        elif self.in_head and not self.hidden and tag not in {
+                "base", "link", "meta", "title", "style", "script", "noscript", "template"}:
+            # HTML allows both </head> and <body> to be omitted.
+            self.in_head = False
+        if tag in {"script", "style", "template"}:
             self.hidden += 1
-        if not self.hidden and tag in {"br", "p", "div", "li", "tr", "h1", "h2", "h3"}:
+        if not self.in_head and not self.hidden and tag in {"br", "p", "div", "li", "tr", "h1", "h2", "h3"}:
             self.parts.append("\n")
 
     def handle_endtag(self, tag):
-        if tag in {"script", "style", "head", "template"} and self.hidden:
+        if tag == "head":
+            self.in_head = False
+        if tag in {"script", "style", "template"} and self.hidden:
             self.hidden -= 1
-        if not self.hidden and tag in {"p", "div", "li", "tr"}:
+        if not self.in_head and not self.hidden and tag in {"p", "div", "li", "tr"}:
             self.parts.append("\n")
 
     def handle_data(self, data):
-        if not self.hidden:
+        if not self.in_head and not self.hidden:
             self.parts.append(data)
 
 
@@ -301,11 +310,14 @@ def _plain_html(value, status=None):
     try:
         value = str(value)
         parser.feed(value[:MAX_WIRE_BODY])
+        # Closing a partial tag would turn its attributes into visible text.
+        if not re.match(r"<[a-zA-Z/!?]", parser.rawdata):
+            parser.close()
         text = re.sub(r"\n[ \t]*\n(?:[ \t]*\n)+", "\n\n", "".join(parser.parts)).strip()
         if status is not None and (len(value) > MAX_WIRE_BODY or len(text) > MAX_BODY):
             status["truncated"] = True
         return _clean(text, MAX_BODY)
-    except (ValueError, RecursionError):
+    except (ValueError, RecursionError, AssertionError):  # Invalid marked sections on Python 3.12/3.13.
         if status is not None:
             status["truncated"] = True
         return "[此 HTML 郵件無法轉換成純文字]"
@@ -424,7 +436,10 @@ def _gmail_body(payload, depth=0, status=None):
             if len(encoded) > MAX_WIRE_BODY * 2 or _safe_size(body.get("size")) > MAX_WIRE_BODY:
                 truncated(kind)
             encoded = encoded[:MAX_WIRE_BODY * 2]
-            raw = base64.urlsafe_b64decode(encoded + "=" * (-len(encoded) % 4))[:MAX_WIRE_BODY]
+            raw = base64.urlsafe_b64decode(encoded + "=" * (-len(encoded) % 4))
+            if len(raw) > MAX_WIRE_BODY:
+                truncated(kind)
+                raw = raw[:MAX_WIRE_BODY]
             charset = "utf-8"
             for header in payload.get("headers", []):
                 if str(header.get("name", "")).lower() == "content-type":
@@ -885,13 +900,30 @@ def _mime_sections(node, prefix="", depth=0):
     return bodies, attachments
 
 
-def _response_has_uid(data, uid):
-    uid_field = rb"(?:\(|\s)UID\s+" + re.escape(uid) + rb"(?=[\s)]|$)"
-    for part in data or []:
-        metadata = part[0] if isinstance(part, tuple) else part
-        if isinstance(metadata, bytes) and re.search(uid_field, metadata, re.I):
-            return True
-    return False
+def _fetch_record(data, uid, field):
+    """Keep unsolicited FETCH updates separate from the requested message."""
+    matched_uid = False
+    start = 0
+    for end, part in enumerate(data or [], 1):
+        # imaplib splits a FETCH into zero or more (prefix, literal) tuples
+        # followed by a bytes trailer. The UID can appear on either side.
+        if isinstance(part, tuple) and end < len(data):
+            continue
+        record = data[start:end]
+        start = end
+        metadata = b" ".join(item[0] if isinstance(item, tuple) else (item or b"") for item in record)
+        metadata = re.sub(rb'"(?:\\.|[^"\\])*"', b'""', metadata)
+        found = re.search(rb"(?:\(|\s)UID\s+(\d+)(?=[\s)]|$)", metadata, re.I)
+        if found:
+            if found[1] != uid:
+                continue
+            matched_uid = True
+        if re.search(field, metadata, re.I):
+            return record
+    if matched_uid:
+        raise ProviderError("郵箱未回傳要求的郵件資料，請稍後重試。")
+    # A UID expunged since SEARCH returns OK with no matching FETCH data.
+    return None
 
 
 def _fetch_literal(client, uid, section, cap):
@@ -899,7 +931,10 @@ def _fetch_literal(client, uid, section, cap):
     if typ != "OK":
         raise ProviderError("無法讀取郵件，請稍後重試。")
     field = rb"\bBODY\[" + re.escape(section.encode("ascii")) + rb"\](?:<0>)?\s+"
-    for part in data or []:
+    record = _fetch_record(data, uid, field)
+    if record is None:
+        return None
+    for part in record:
         if isinstance(part, tuple) and isinstance(part[1], bytes) and re.search(field, part[0], re.I):
             return part[1][:cap]
         if isinstance(part, bytes):
@@ -907,10 +942,7 @@ def _fetch_literal(client, uid, section, cap):
             match = re.search(field + rb'(NIL|"((?:\\.|[^"\\])*)")', part, re.I)
             if match:
                 return re.sub(rb'\\(["\\])', rb'\1', match.group(2) or b"")[:cap]
-    if _response_has_uid(data, uid):
-        raise ProviderError("郵箱未回傳要求的郵件內容，請稍後重試。")
-    # A UID expunged since SEARCH returns OK with no FETCH data.
-    return None
+    raise ProviderError("郵箱未回傳要求的郵件內容，請稍後重試。")
 
 
 def _fetch_imap(credentials, limit, days):
@@ -942,14 +974,15 @@ def _fetch_imap(credentials, limit, days):
             typ, structure_data = client.uid("fetch", uid, "(BODYSTRUCTURE FLAGS INTERNALDATE)")
             if typ != "OK":
                 raise ProviderError("無法讀取郵件結構，請稍後重試。")
-            structure_bytes = b" ".join((part[0] + b"\r\n" + part[1]) if isinstance(part, tuple) else (part or b"") for part in structure_data)
+            record = _fetch_record(structure_data, uid, rb"\bBODYSTRUCTURE\s+\(")
+            if record is None:
+                continue
+            structure_bytes = b" ".join((part[0] + b"\r\n" + part[1]) if isinstance(part, tuple) else (part or b"") for part in record)
             if len(structure_bytes) > MAX_HEADER:
                 raise ProviderError("郵件結構超出大小限制。")
             match = re.search(rb"BODYSTRUCTURE\s+(\()", structure_bytes, re.I)
             if not match:
-                if _response_has_uid(structure_data, uid):
-                    raise ProviderError("郵箱未回傳要求的郵件結構，請稍後重試。")
-                continue
+                raise ProviderError("郵箱未回傳要求的郵件結構，請稍後重試。")
             try:
                 structure = _imap_tokens(structure_bytes[match.start(1):])
             except (ValueError, IndexError, TypeError):
@@ -958,19 +991,28 @@ def _fetch_imap(credentials, limit, days):
             header_bytes = _fetch_literal(client, uid, "HEADER.FIELDS (SUBJECT FROM TO DATE MESSAGE-ID REPLY-TO REFERENCES IN-REPLY-TO)", MAX_HEADER)
             if header_bytes is None:
                 continue
-            header = BytesParser(policy=policy.default).parsebytes(header_bytes, headersonly=True)
+            # Preserve RFC 6532 UTF-8 display names in raw_items(). Invalid bytes
+            # remain distinguishable from valid addresses during reply validation.
+            header = Parser(policy=policy.default).parsestr(header_bytes.decode("utf-8", "surrogateescape"), headersonly=True)
             internal = re.search(rb'INTERNALDATE\s+"([^"]+)"', structure_bytes, re.I)
             received = _date(internal.group(1).decode("ascii", errors="replace") if internal else None, _date(header.get("Date")))
             if not _within_cutoff(received, cutoff):
                 continue
             # Prefer text/plain, never fetch attachment sections or entire RFC822 messages.
-            selected = [p for p in sections if p["mime"] == "text/plain"] or [p for p in sections if p["mime"] == "text/html"]
+            plain = [p for p in sections if p["mime"] == "text/plain"]
+            html = [p for p in sections if p["mime"] == "text/html"]
             content = []
             remaining = MAX_WIRE_BODY
-            body_truncated = len(selected) > 10
+            body_truncated = False
             disappeared = False
-            for part in selected[:10]:
-                if remaining <= 0:
+            for index, part in enumerate(plain + html):
+                # Some multipart/alternative messages have a blank text/plain
+                # part. Fall back to HTML within the same fetch and byte budgets.
+                if index == len(plain):
+                    if any(text.strip() for text in content):
+                        break
+                    content.clear()
+                if index >= 10 or remaining <= 0:
                     body_truncated = True
                     break
                 cap = min(remaining, MAX_WIRE_BODY)
@@ -1153,12 +1195,17 @@ def _submit_smtp_reply(provider, credentials, msg, recipients):
         # Send DATA only after every recipient was accepted.
         try:
             status, _ = client.data(wire)
-        except smtplib.SMTPResponseException:
+        except smtplib.SMTPDataError:
+            # DATA was refused before smtplib transmitted the message.
             raise ProviderError("SMTP 服務拒絕此回覆。") from None
         except OSError:
+            # Includes SMTPResponseException for an overlong final response.
             raise _delivery_unknown() from None
-        if status != 250:
+        if 400 <= status < 600:
             raise ProviderError("SMTP 服務拒絕此回覆。")
+        if status != 250:
+            # getreply() returns -1 for a malformed response after transmission.
+            raise _delivery_unknown()
     except smtplib.SMTPAuthenticationError:
         raise ProviderError("SMTP 驗證失敗，請檢查寄信權限與授權碼。") from None
     except (OSError, UnicodeError, ValueError):

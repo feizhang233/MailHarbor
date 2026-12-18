@@ -10,6 +10,7 @@ js = (root / "mailhub/static/app.js").read_text()
 catalog_js = (root / "mailhub/static/translations.js").read_text()
 # Catalog rows use one JSON object per source string, in a single JavaScript object literal.
 i18n = (root / "mailhub/static/i18n.js").read_text()
+theme = (root / "mailhub/static/theme.js").read_text()
 messages = {}
 for row in catalog_js.splitlines():
     if row.startswith('  "'):
@@ -17,8 +18,11 @@ for row in catalog_js.splitlines():
 css = (root / "mailhub/static/app.css").read_text()
 docker_rules = (root / ".dockerignore").read_text().splitlines()
 for asset in re.findall(r'(?:src|href)="/static/([^"]+)"', html):
-    path = "mailhub/static/" + asset
+    filename, _, fragment = asset.partition("#")
+    path = "mailhub/static/" + filename
     assert (root / path).is_file() and "!" + path in docker_rules, f"Asset missing from Docker build: {path}"
+    if fragment:
+        assert f'id="{fragment}"' in (root / path).read_text(), f"Missing SVG fragment: {asset}"
 
 
 class CheckHTML(HTMLParser):
@@ -67,11 +71,16 @@ for referenced in re.findall(r'\$\("([\w-]+)"\)', js):
     assert referenced in parser.ids, f"JavaScript references missing element: {referenced}"
 for forbidden in [r"\.innerHTML\s*=", r"\b(?:alert|confirm|prompt)\s*\(", r"localStorage\.", r"sessionStorage\."]:
     assert not re.search(forbidden, js), f"Unsafe UI pattern: {forbidden}"
-# The language preference is the one permitted persistent browser value.
+# Only the language and theme color preferences may use persistent browser storage.
 assert set(re.findall(r"localStorage\.[^;]+", i18n)) == {
     "localStorage.getItem(languagePreference)", "localStorage.setItem(languagePreference, language)"
 }
-assert "sessionStorage" not in i18n and ".innerHTML" not in i18n
+assert 'const preference = "mailharbor.theme";' in theme
+assert set(re.findall(r"localStorage\.\w+\([^)]*\)", theme)) == {
+    "localStorage.getItem(preference)", "localStorage.removeItem(preference)", "localStorage.setItem(preference, current)"
+}
+for script in (i18n, theme):
+    assert "sessionStorage" not in script and ".innerHTML" not in script
 assert 'textContent = String(text)' in js
 assert "AbortController" in js and "searchEpoch" in js
 assert "compositionstart" in js and "compositionend" in js

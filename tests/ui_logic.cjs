@@ -5,7 +5,7 @@ const path = require("node:path");
 const vm = require("node:vm");
 const root = path.resolve(__dirname, "..");
 const html = fs.readFileSync(path.join(root, "mailhub/static/index.html"), "utf8");
-const source = ["translations.js", "i18n.js", "app.js"].map((name) => fs.readFileSync(path.join(root, "mailhub/static", name), "utf8")).join("\n").replace("void boot();", "globalThis.testBoot = boot;");
+const source = ["theme.js", "translations.js", "i18n.js", "app.js"].map((name) => fs.readFileSync(path.join(root, "mailhub/static", name), "utf8")).join("\n").replace("void boot();", "globalThis.testBoot = boot;");
 
 class Element {
   constructor(tag = "div") {
@@ -27,7 +27,7 @@ class Element {
   reset() {}
   select() {}
 }
-const elements = Object.fromEntries([...html.matchAll(/id="([\w-]+)"/g)].map((match) => [match[1], new Element()]));
+const elements = Object.fromEntries([...html.matchAll(/id="([\w-]+)"/g)].map(([, id]) => [id, Object.assign(new Element(), { id })]));
 const revealButtons = Object.fromEntries([...html.matchAll(/data-reveal="([\w-]+)"/g)].map(([, id]) => {
   const button = new Element("button");
   button.dataset.reveal = id;
@@ -36,11 +36,14 @@ const revealButtons = Object.fromEntries([...html.matchAll(/data-reveal="([\w-]+
 }));
 elements["ai-client"].value = "codex";
 elements["ai-auth"].value = "oauth";
+const style = new Map();
 const document = {
-  documentElement: { lang: "zh-Hant" }, createTreeWalker: () => ({ nextNode: () => false }),
+  documentElement: { lang: "zh-Hant", style: { setProperty: style.set.bind(style), removeProperty: style.delete.bind(style) } },
+  createTreeWalker: () => ({ nextNode: () => false }),
   hidden: false, title: "", activeElement: new Element("button"),
   getElementById: (id) => elements[id],
   createElement: (tag) => new Element(tag),
+  createElementNS: (ns, tag) => Object.assign(new Element(tag), { namespaceURI: ns }),
   querySelector: (selector) => revealButtons[/^\[data-reveal="([\w-]+)"\]$/.exec(selector)?.[1]] || new Element("button"),
   querySelectorAll: (selector) => {
     if (selector === "[data-reveal]") return Object.values(revealButtons);
@@ -67,6 +70,7 @@ const settings = { public_url: "https://mail.example.test", sync_interval_second
 const account = { id: "a1", provider: "icloud", email: "example@example.test", label: "測試郵箱", status: "ready", last_sync: "2026-10-29T08:00:00Z", message_count: 1, folder: "INBOX" };
 const message = { id: "m1", account_id: "a1", account_email: account.email, provider: "icloud", subject: "<script>bad()</script>", sender: "Test", recipients: "User", received_at: "2026-10-29T08:00:00Z", snippet: "test", body: "<img src=x onerror=bad()>", body_truncated: true, attachments: [] };
 const context = vm.createContext({
+  getComputedStyle: () => ({ getPropertyValue: () => "#C4ADFF" }),
   document, NodeFilter: { SHOW_TEXT: 4 }, window: { addEventListener() {} }, console, URL, URLSearchParams, Intl, AbortController,
   location: { hash: "#inbox", search: "", pathname: "/", origin: "https://mail.example.test", assign(url) { assigned.push(url); } },
   history: { replaceState() {} }, navigator: { clipboard: { async writeText() {} } },
@@ -128,6 +132,24 @@ function flatten(element) { return String(element.textContent || "") + element.c
   for (const labels of Object.values(vm.runInContext("secretLabels", context))) {
     for (const label of labels) assert.ok(Object.hasOwn(catalog, label), `Missing reveal label: ${label}`);
   }
+  const theme = vm.runInContext("colorTheme", context);
+  assert.equal(theme.current, "#C4ADFF");
+  assert.equal(theme.normalize(" #0aF "), "#00AAFF");
+  for (const invalid of ["", null, "12", "#abcd", "#abzz12", "#12345678", "#123456; color:red", "url(bad)"]) {
+    assert.equal(theme.normalize(invalid), "");
+  }
+  const code = elements["theme-hex"];
+  for (const [hex, text] of [["#000000", "white"], ["#777777", "black"], ["#FFFFFF", "var(--color-rail-ink)"]]) {
+    code.value = hex;
+    code.listeners.input();
+    assert.equal(style.get("--color-accent"), hex);
+    assert.equal(style.get("--color-on-accent"), text);
+    assert.equal(elements["theme-color"].value, hex);
+    assert.ok(elements["theme-storage-error"].textContent, "Storage is unavailable in this context");
+  }
+  elements["reset-theme"].listeners.click();
+  assert.equal(style.size, 0, "Restoring lavender should remove every color override");
+  assert.equal(calls.length, 0, "Changing theme must never contact the mail server");
   accountsUnavailable = true;
   await context.testBoot();
   assert.match(flatten(elements["accounts-list"]), /無法載入郵箱/, "Loading provider names must preserve the account retry state");
@@ -196,6 +218,14 @@ function flatten(element) { return String(element.textContent || "") + element.c
   assert.equal(elements["google-client-secret"].value, "");
   assert.equal(elements["google-configured"].textContent, "已儲存 Secret");
   assert.equal(elements["google-redirect"].value, settings.google.redirect_uri);
+  const settingsPosts = () => calls.filter((call) => call.url === "/api/settings" && call.options.method === "POST").length;
+  const beforeClear = settingsPosts();
+  elements["google-client-id"].value = " ";
+  await vm.runInContext("saveSettings({preventDefault(){}})", context);
+  assert.equal(settingsPosts(), beforeClear, "Removing a Client ID must not leave its old secret behind");
+  assert.match(elements["google-client-secret-error"].textContent, /Client ID/);
+  assert.equal(document.activeElement, elements["google-client-secret"]);
+  vm.runInContext("discardSettings()", context);
   const googleReveal = revealButtons["google-client-secret"];
   googleReveal.listeners.click();
   assert.equal(elements["google-client-secret"].type, "text");
@@ -290,6 +320,8 @@ function flatten(element) { return String(element.textContent || "") + element.c
   assert.equal(calls.filter((call) => call.url === "/api/logout" && call.options.method === "POST").length, logoutPostsBefore + 1, "Idle clean logout still works");
   assert.equal(elements["login-view"].hidden, false);
   await context.testBoot();
+  vm.runInContext('state.unreadOnly = true; state.hasAttachments = true; state.query = "private"; renderFilters()', context);
+  assert.equal(elements["filter-attachments"].attributes["aria-pressed"], "true");
   elements["new-token"].value = "sensitive-test-token";
   elements["google-client-secret"].value = "sensitive-google-secret";
   authenticated = false;
@@ -299,9 +331,19 @@ function flatten(element) { return String(element.textContent || "") + element.c
   assert.equal(elements["new-token"].value, "");
   assert.equal(elements["google-client-secret"].value, "");
   assert.equal(elements["mail-list"].children.length, 0);
+  assert.equal(elements["shortcut-list"].children.length, 0);
+  assert.equal(elements["filter-all"].attributes["aria-pressed"], "true");
+  assert.equal(elements["reset-filters"].hidden, true);
+  assert.equal(vm.runInContext("state.messageIds.length + state.readerIds.length", context), 0);
   // A response that arrives after session expiry must not re-open a token dialog.
   authenticated = true; messagesForbidden = false;
   await context.testBoot();
+  deferredToken = Promise.resolve({ ok: true, status: 200, json: async () => ({}) });
+  elements["token-name"].value = "Keep this draft";
+  await elements["token-form"].listeners.submit({ preventDefault() {}, currentTarget: elements["token-form"] });
+  assert.match(elements["token-error"].textContent, /尚未確認/);
+  assert.equal(elements["token-name"].value, "Keep this draft");
+  assert.equal(elements["secret-dialog"].open, false);
   let release;
   deferredToken = new Promise((resolve) => { release = resolve; });
   elements["token-name"].value = "race test";

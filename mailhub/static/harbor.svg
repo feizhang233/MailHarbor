@@ -1,0 +1,94 @@
+<svg id="harbor" color="var(--color-primary, #6141b4)" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 600" fill="none">
+  <defs>
+    <!-- External gradient stops do not inherit page variables. Layer them over themed fills. -->
+    <linearGradient id="sky" x2="0" y2="1">
+      <stop stop-color="#ffffff" stop-opacity="0"/><stop offset=".38" stop-color="#fee3e9" stop-opacity=".26"/><stop offset=".62" stop-color="#ffefd9"/>
+    </linearGradient>
+    <linearGradient id="sea" x2=".15" y2="1">
+      <stop stop-color="#f7f5ff" stop-opacity=".64"/><stop offset=".52" stop-color="#dfdbff" stop-opacity=".41"/><stop offset="1" stop-color="#a6b1ff" stop-opacity=".26"/>
+    </linearGradient>
+    <linearGradient id="sun" x2="0" y2="1">
+      <stop stop-color="#ffb879"/><stop offset="1" stop-color="#ffe1a6"/>
+    </linearGradient>
+    <linearGradient id="paper" x2=".4" y2="1">
+      <stop stop-color="#fff"/><stop offset="1" stop-color="#f9f5df"/>
+    </linearGradient>
+    <path id="pine" d="m0 0 6-15H3l5-13H5l6-17 6 17h-3l5 13h-3l6 15Z"/>
+    <path id="bird" d="M0 0Q11-3 17 6Q20-5 32-7" stroke="color-mix(in srgb, currentColor 65%, #1c2337)" stroke-width="3" stroke-linecap="round"/>
+    <pattern id="grain" width="180" height="180" patternUnits="userSpaceOnUse">
+      <rect width="180" height="180" filter="url(#noise)"/>
+    </pattern>
+    <filter id="noise"><feTurbulence type="fractalNoise" baseFrequency=".64" numOctaves="3" stitchTiles="stitch"/></filter>
+  </defs>
+  <path fill="var(--color-sky, #efeaf8)" d="M0 0h800v600H0z"/>
+  <path fill="url(#sky)" d="M0 0h800v600H0z"/>
+  <circle cx="480" cy="212" r="104" fill="url(#sun)"/>
+  <g fill="#fffef2" opacity=".8">
+    <path d="M0 144h246q-7-10-28-10-12-23-44-11-21-35-52-17-9-48-72-44-32 3-50 24Z"/>
+    <path d="M128 160h185q-24-6-32-5-10-9-29-5-12-18-37-8-19-17-43 4-30 0-44 14M512 151h288V95q-33-32-74-5-33-11-56 28-27-10-52 13-23-9-55 10-34 1-51 10Z"/>
+    <path d="M294 205h179q-15-7-55-7-14-12-32-6-49-23-61 6Z"/>
+  </g>
+  <g fill="color-mix(in srgb, currentColor 30%, #ffecf0)">
+    <path d="M0 201q66-33 119-5l71 27q46 22 79 13 65-18 104 19l62 27q32 15 122 15v35H0Z"/>
+    <path d="M800 157q-81 14-106 48-29 16-51 21-61-3-108 29-20 14-48 19l-71 36h384Z"/>
+  </g>
+  <path fill="color-mix(in srgb, currentColor 49%, #e9e4fc)" d="M0 179q66 3 91 34l55 18q23 21 64 21 23 0 70 33l78 34H0ZM800 212l-104 17q-64 40-90 39-49-3-98 17l-38 19-111 19h441Z"/>
+  <path fill="color-mix(in srgb, currentColor 70%, #848ec4)" d="M0 223q58-7 84 17l65 23 43 36 61 18H0ZM800 219l-64 7-53 43-96 13-34 29-76 13h323Z"/>
+  <path fill="currentColor" d="M0 314h800v286H0z"/>
+  <path fill="url(#sea)" d="M0 314h800v286H0z"/>
+  <g fill="#fff6c7" opacity=".8">
+    <path d="M283 314h299l-114 7 42 4-147 3 45-5ZM385 336h172l-92 4zm38 12h56l-28 3zm-12 13h120l-56 3zm19 14h72l-28 3zM511 389h42l-21 3Z"/>
+  </g>
+  <g fill="color-mix(in srgb, currentColor 70%, #2e3055)">
+    <use href="#pine" transform="translate(1 273) scale(1.6)"/><use href="#pine" x="31" y="267"/>
+    <use href="#pine" transform="translate(42 290) scale(1.4)"/><use href="#pine" x="62" y="291"/><use href="#pine" x="82" y="295"/>
+    <path d="m0 261 53 13 32 10 16 14 69 21H0Z"/>
+  </g>
+  <g transform="translate(630 112)">
+    <path d="M-33 172-16 48H16L31 172" fill="#fff8e6"/>
+    <path d="M7 48h9l15 124H11Z" fill="color-mix(in srgb, currentColor 25%, #eeeaff)"/>
+    <path d="m-20 75 39-5 3 24-46 6ZM-27 126l52-7 3 25-59 8Z" fill="#ec744d"/>
+    <path d="m8 71 11-1 3 24-14 2zm1 50 16-2 3 25-18 3z" fill="#b94d38"/>
+    <path fill="color-mix(in srgb, currentColor 45%, #181934)" d="M-24 43h48v6l-8 6h-32l-8-6Zm7-23L0 6l17 14v4h-34Z"/>
+    <path d="M0 12V0M-22 44V34h44v10M-13 24v20h26V24" stroke="color-mix(in srgb, currentColor 45%, #181934)" stroke-width="2.5"/>
+    <path fill="#ffcb69" d="M-11 24h22v17h-22z"/>
+    <path d="M-4 24v17m9-17v17M-5 63v6m-2 38v8m-4 42v13" stroke="color-mix(in srgb, currentColor 45%, #181934)" stroke-width="4"/>
+    <path d="M28 144h62v33H28z" fill="#fcf3da"/><path d="M24 146h70l-13-19H37Z" fill="#da6242"/>
+    <path d="M40 154h8v11h-8zm16 0h8v11h-8zm17 0h9v20h-9z" fill="color-mix(in srgb, currentColor 64%, #232545)"/>
+  </g>
+  <g fill="color-mix(in srgb, currentColor 57%, #202448)">
+    <use href="#pine" transform="translate(719 283) scale(1.7)"/><use href="#pine" transform="translate(737 284) scale(2.1)"/>
+    <use href="#pine" transform="translate(770 282) scale(1.6)"/><use href="#pine" transform="translate(576 296) scale(.9)"/>
+    <path d="m800 238-36 19-45 15-40 7-50-7-43 8-32 26-21 6-17 16-50 5h334Z"/>
+    <path d="m0 265 42 8 31 27 24 9 10 19 36 10H0Z"/>
+  </g>
+  <path fill="color-mix(in srgb, currentColor 33%, #181d38)" d="m593 284 37-10 41 6-24 4-10 18-38 9-24 22H466l52-7 32-8ZM730 291l70-42v84H647l14-19Z"/>
+  <path fill="color-mix(in srgb, currentColor 62%, #919bcc)" d="m530 318 38-29 46-13 31 4-39 2-25 15-29 18ZM704 278l41-9 26-15-25 24-15-2-41 26Z"/>
+  <g fill="color-mix(in srgb, currentColor 58%, #262554)" opacity=".55">
+    <path d="M800 333H483l136 9-61 5 172 2-115 9 185 7zM0 337h139l-111 9 76 7-104 4ZM800 373H695l88 6-168 7 185 7ZM0 383h70l-58 6 194 7L0 403Z"/>
+  </g>
+  <g stroke="#fcf1ff" stroke-linecap="round" stroke-width="2.5" opacity=".8">
+    <path d="M195 343h70m-103 17h49m105-20h37m136 53h52m14-34h29m142 53h38m-170 2h74m-535 3h91m-132 37h54m40 44h94m189-21h142m46-40h56m24 64h100M318 547h51"/>
+  </g>
+  <path fill="color-mix(in srgb, currentColor 86%, #2d2662)" opacity=".52" d="M170 442q165-24 357-1l-87 11 64 10-155 5 93 11-196-4 48-11-127-3 82-11Z"/>
+  <!-- Folded envelope boat -->
+  <g transform="rotate(-7 337 397)">
+    <path d="m144 342 391 4-107 96-178 3Z" fill="color-mix(in srgb, currentColor 75%, #2d2662)"/>
+    <path d="m338 222-95 152 159 7Z" fill="color-mix(in srgb, currentColor 18%, #ffeff0)"/>
+    <path d="m338 222-13 152 108 9Z" fill="#fffdf1"/>
+    <path d="m144 342 195 45 196-41-107 96-178 3Z" fill="url(#paper)"/>
+    <path d="m250 445 89-58-195-45 128 57Z" fill="color-mix(in srgb, currentColor 18%, #fff2ee)"/>
+    <path d="m428 442-89-55 196-41-112 49Z" fill="color-mix(in srgb, currentColor 10%, #fff5e6)"/>
+    <path d="m250 445 89-58 89 55Z" fill="#fcf9eb"/>
+    <path d="m266 437 73-50 82 50-82-43Z" fill="color-mix(in srgb, currentColor 27%, #ffeedd)"/>
+  </g>
+  <g fill="#fff6f2">
+    <path d="M171 448q48-9 95 1-35-2-95-1m213-10q35-10 75-8l-39 5zm-182 31 112 1-80 4zm169 14h110l-70 4z"/>
+  </g>
+  <use href="#bird" transform="translate(282 100) rotate(-6) scale(.95)"/>
+  <use href="#bird" transform="translate(224 65) rotate(10) scale(1.15)"/>
+  <use href="#bird" transform="translate(245 123) rotate(15) scale(.68)"/>
+  <use href="#bird" transform="translate(544 61) scale(.62)"/>
+  <path fill="color-mix(in srgb, currentColor 83%, #262756)" opacity=".4" d="M0 535q73-17 193 3-85 2-110 7l164 13q-144-8-247 0ZM800 475q-69-6-179 14l115-4-32 10 96 5ZM800 560q-84-17-206 3l96 5-230 21 340-1ZM68 599q89-18 242-12l-53 7 198 6Z"/>
+  <path fill="url(#grain)" opacity=".12" d="M0 55h800v545H0z"/>
+</svg>

@@ -395,6 +395,22 @@ class ReplyTests(unittest.TestCase):
         self.assertEqual(uncertain.exception.code, "delivery_unknown")
         self.assertFalse(uncertain.exception.retryable)
 
+    def test_smtp_only_a_definite_data_rejection_is_safe_to_retry(self):
+        smtp = MagicMock()
+        smtp.mail.return_value = smtp.rcpt.return_value = (250, b"ok")
+        for result, unknown in [
+            ((-1, b"malformed private response"), True),
+            (p.smtplib.SMTPResponseException(500, b"private response too long"), True),
+            ((550, b"private rejection"), False),
+            (p.smtplib.SMTPDataError(554, b"private refusal"), False),
+        ]:
+            smtp.data.side_effect = [result]
+            with self.subTest(result=result), patch.object(p, "_PinnedSMTP", return_value=smtp):
+                with self.assertRaises(p.ProviderError) as problem:
+                    p.send_reply("qq", CREDS, SETTINGS, self.original, "body")
+                self.assertEqual(problem.exception.code == "delivery_unknown", unknown)
+                self.assertNotIn("private", str(problem.exception))
+
     def test_smtp_requires_pinned_public_dns_and_verified_tls_before_authentication(self):
         for port in (465, 587):
             with self.subTest(port=port), patch.object(p.socket, "getaddrinfo", return_value=[
@@ -430,6 +446,19 @@ class BodyParsingTests(unittest.TestCase):
         value = "<!--" + "x" * p.MAX_BODY + "--><p>Complete body</p>"
         self.assertEqual(p._plain_html(value, status), "Complete body")
         self.assertFalse(status["truncated"])
+
+    def test_html_implicit_head_close_and_final_text(self):
+        for start in ("<body>", ""):
+            markup = f"<html><head><title>hidden</title><style>hidden</style>{start}<p>正文</p>1 <"
+            with self.subTest(start=start):
+                self.assertEqual(p._plain_html(markup), "正文\n1 <")
+        self.assertEqual(p._plain_html('<p>正文</p><img src="https://tracker.example'), "正文")
+
+    def test_malformed_html_cannot_abort_the_entire_mailbox(self):
+        status = {"truncated": False}
+        text = p._plain_html("<![invalid]><p>正文</p>", status)
+        self.assertTrue(status["truncated"] or "正文" in text)
+        self.assertNotIn("<p>", text)
 
     def test_bodystructure_handles_nested_alternatives_and_attachments(self):
         raw = b'((("TEXT" "PLAIN" ("CHARSET" "UTF-8") NIL NIL "7BIT" 12 1 NIL NIL)("TEXT" "HTML" ("CHARSET" "UTF-8") NIL NIL "7BIT" 30 1 NIL NIL) "ALTERNATIVE")("APPLICATION" "PDF" ("NAME" "report.pdf") NIL NIL "BASE64" 500 NIL ("ATTACHMENT" ("FILENAME" "report.pdf"))) "MIXED")'
@@ -490,6 +519,14 @@ class BodyParsingTests(unittest.TestCase):
         self.assertEqual(len(texts[0]), p.MAX_BODY)
         self.assertTrue(status["truncated"])
 
+    def test_gmail_multibyte_body_without_size_marks_wire_truncation(self):
+        status = {"truncated": False}
+        value = ("信" * 90000).encode()
+        payload = {"mimeType": "text/plain", "body": {"data": base64.urlsafe_b64encode(value).decode()}}
+        texts, _, _ = p._gmail_body(payload, status=status)
+        self.assertLess(len(texts[0]), p.MAX_BODY)
+        self.assertTrue(status["truncated"])
+
     def test_dates_normalized_to_utc(self):
         self.assertEqual(p._date("Thu, 29 Oct 2026 10:00:00 +0100"), "2026-10-29T09:00:00+00:00")
         self.assertEqual(p._date("29-Oct-2026 10:00:00 +0100"), "2026-10-29T09:00:00+00:00")
@@ -505,7 +542,8 @@ class BodyParsingTests(unittest.TestCase):
                 return "OK", [b"5"]
             query = args[-1]
             if query == "(BODYSTRUCTURE FLAGS INTERNALDATE)":
-                return "OK", [structure]
+                # An unrelated flags update may arrive before the requested FETCH.
+                return "OK", [br"2 (UID 50 FLAGS (\Seen))", structure]
             if "HEADER.FIELDS" in query:
                 return "OK", [imap_literal(IMAP_HEADER, b"Subject: Sample\r\nFrom: a@example.com\r\nTo: b@example.com\r\n"
                                           b"Reply-To: Reply <other@example.com>\r\nReferences: <root@example.com>\r\nMessage-ID: <sample@example.com>\r\n\r\n")]
@@ -547,6 +585,45 @@ class BodyParsingTests(unittest.TestCase):
             self.assertEqual(p._fetch_imap(CREDS, 200, 30), [])
         self.assertFalse(any("BODY.PEEK[1]" in q for q in seen_queries))
 
+    def test_imap_utf8_display_names_preserve_reply_addresses_without_repairing_bad_headers(self):
+        structure = b'1 (UID 5 FLAGS () INTERNALDATE "29-Oct-2026 10:00:00 +0000" BODYSTRUCTURE ("TEXT" "PLAIN" NIL NIL NIL "7BIT" 5 1))'
+        for reply_header, expected in [
+            (b"", ["from@example.test"]),
+            ("Reply-To: 王小明 <reply@example.test>\r\n".encode(), ["reply@example.test"]),
+            (b"Reply-To: \xff <bad@example.test>\r\n", []),
+            (b"Reply-To: one@example.test\r\nReply-To: two@example.test\r\n", []),
+        ]:
+            header = "From: 陳先生 <from@example.test>\r\n".encode() + reply_header + b"\r\n"
+            client = MagicMock()
+            client.response.return_value = ("UIDVALIDITY", [b"42"])
+            client.uid.side_effect = [
+                ("OK", [b"5"]), ("OK", [structure]), ("OK", [imap_literal(IMAP_HEADER, header)]),
+                ("OK", [imap_literal(b"1", b"hello")]),
+            ]
+            with self.subTest(header=header), patch.object(p, "_imap_open", return_value=client), \
+                 patch.object(p, "_cutoff", return_value=FIXED_CUTOFF):
+                message, = p._fetch_imap(CREDS, 1, 30)
+                self.assertEqual(message["reply_recipients"], expected)
+                self.assertIn("陳先生", message["sender"])
+
+    def test_imap_html_alternative_only_downloaded_for_blank_plain_text(self):
+        html = b"<p>Hello &amp; welcome</p>"
+        structure = (b'1 (UID 5 FLAGS () INTERNALDATE "29-Oct-2026 10:00:00 +0000" BODYSTRUCTURE '
+                     b'(("TEXT" "PLAIN" NIL NIL NIL "7BIT" 2 1)("TEXT" "HTML" NIL NIL NIL "7BIT" 26 1) "ALTERNATIVE"))')
+        for plain, expected in [(b"ok", "ok"), (b"\r\n", "Hello & welcome")]:
+            client = MagicMock()
+            client.response.return_value = ("UIDVALIDITY", [b"42"])
+            client.uid.side_effect = [
+                ("OK", [b"5"]), ("OK", [structure]), ("OK", [imap_literal(IMAP_HEADER, b"Subject: Test\r\n\r\n")]),
+                ("OK", [imap_literal(b"1", plain)]), ("OK", [imap_literal(b"2", html)]),
+            ]
+            with self.subTest(plain=plain), patch.object(p, "_imap_open", return_value=client), \
+                 patch.object(p, "_cutoff", return_value=FIXED_CUTOFF):
+                message, = p._fetch_imap(CREDS, 1, 30)
+                self.assertEqual(message["body"], expected)
+                self.assertFalse(message["body_truncated"])
+                self.assertEqual(client.uid.call_count, 4 if plain.strip() else 5)
+
     def test_imap_fetch_failure_cannot_replace_a_snapshot_with_missing_messages(self):
         fake = MagicMock()
         fake.response.return_value = ("UIDVALIDITY", [b"42"])
@@ -577,6 +654,14 @@ class BodyParsingTests(unittest.TestCase):
         ]
         self.assertEqual(p._fetch_literal(client, b"7", "1", 20), b'say "hi"')
         self.assertEqual(p._fetch_literal(client, b"7", "1", 20), b"")
+        self.assertIsNone(p._fetch_literal(client, b"7", "1", 20))
+
+    def test_imap_fetch_respects_uids_even_after_a_literal(self):
+        client = MagicMock()
+        other = [imap_literal(b"1", b"other"), b" UID 70)"]
+        requested = [imap_literal(b"1", b"right"), b" UID 7)"]
+        client.uid.side_effect = [("OK", other + requested), ("OK", other)]
+        self.assertEqual(p._fetch_literal(client, b"7", "1", 20), b"right")
         self.assertIsNone(p._fetch_literal(client, b"7", "1", 20))
 
     def test_imap_matching_uid_requires_requested_structure_and_body(self):

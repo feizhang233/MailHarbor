@@ -5,6 +5,7 @@ import hmac
 import os
 import secrets
 from dataclasses import dataclass
+from ipaddress import IPv6Address
 from urllib.parse import urlsplit
 
 
@@ -22,6 +23,9 @@ def normalize_origin(value: str, *, allow_loopback_http: bool = True) -> str:
         raise ValueError("Public URL must be an origin without path or credentials")
     scheme = u.scheme.lower()
     host = u.hostname.encode("idna").decode("ascii").lower()
+    if ":" in host:
+        # Browsers serialize IPv6 origins in compressed form, including loopback.
+        host = IPv6Address(host).compressed
     if "*" in host:
         raise ValueError("Public URL requires a specific host")
     if scheme != "https" and not (allow_loopback_http and scheme == "http" and host in ("localhost", "127.0.0.1", "::1")):

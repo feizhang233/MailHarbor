@@ -1,4 +1,12 @@
-# Verification record — 2026-10-29
+# Verification record — 2026-12-18
+
+The complete `scripts/ci_tests.py` suite passed on macOS with Python 3.12.2 and 3.13.2. Both runs completed 178 tests without skips or expected failures. The tests used temporary databases, synthetic mail and simulated provider responses. Starlette emitted a deprecation warning for the HTTPX transport in TestClient.
+
+New regressions cover filtering before pagination, matches across field boundaries, retention of mailbox labels, isolation of unrelated IMAP FETCH updates, UTF-8 reply addresses, HTML extraction, Gmail truncation and uncertain SMTP outcomes. API tests cover late provider callbacks, removed client IDs, JSON errors, unavailable storage and bearer authentication. A simulated SQLite error during polling checks that the next interval still runs.
+
+The HTTP, stdio MCP and headless Chrome smoke test passed. See [UI verification](ui-verification.md) for the reader, filters and responsive checks. Compose configuration was validated using the example environment. These were local tests. Production deployment and real-provider sign-in and delivery were not performed.
+
+## Previous verification record — 2026-10-29
 
 The release was tested with synthetic mail and mocked provider responses. Real-mailbox acceptance is a separate check.
 

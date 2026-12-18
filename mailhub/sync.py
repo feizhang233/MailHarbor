@@ -1,8 +1,12 @@
 """Schedule and synchronize mailbox snapshots using the current service settings."""
 import asyncio
+import logging
+import sqlite3
 from contextlib import asynccontextmanager
 
 from . import providers
+
+logger = logging.getLogger(__name__)
 
 
 class MailboxSync:
@@ -66,8 +70,16 @@ class MailboxSync:
     async def _poll(self):
         settings_changed = False
         while True:
-            for user_id, account_id in await asyncio.to_thread(self.store.all_account_ids):
-                self.schedule(user_id, account_id, repeat_if_running=settings_changed)
+            try:
+                accounts = await asyncio.to_thread(self.store.all_account_ids)
+            except sqlite3.OperationalError:
+                logger.warning("Database unavailable while listing mailboxes. Skipping this sync interval.")
+                accounts = ()
+            for user_id, account_id in accounts:
+                try:
+                    self.schedule(user_id, account_id, repeat_if_running=settings_changed)
+                except sqlite3.OperationalError:
+                    logger.warning("Database unavailable while scheduling a mailbox. Skipping it this interval.")
             try:
                 await asyncio.wait_for(self._wakeup.wait(), timeout=self.get_settings().sync_interval_seconds)
                 self._wakeup.clear()
